@@ -41,7 +41,7 @@ class Settings(BaseSettings):
     OPENAI_API_KEY: str = Field(default="")
     EMBEDDING_MODEL: str = "text-embedding-3-small"
     ANTHROPIC_API_KEY: str = Field(default="")
-    LLM_MODEL: str = "claude-3-5-haiku-20241022"
+    LLM_MODEL: str = "claude-haiku-5-5"  # Haiku 5.5 (CDC §4.1, §6.4)
 
     # Meta WhatsApp Cloud API (§5.1, §5.2)
     WHATSAPP_VERIFY_TOKEN: str = Field(default="")

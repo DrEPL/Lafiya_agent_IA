@@ -24,6 +24,12 @@ CDC*
 CDC_Text.txt
 recommandation.txt
 
+# Conversions et artefacts d'ingestion régénérables (ADR-009)
+data/extracted/
+scripts/ingest/extracted_docs.json
+# Ancien rapport JSON, remplacé par la collection MongoDB ingestion_runs (ADR-013)
+scripts/ingest/last_ingest_report.json
+
 # IDE & OS
 .vscode/
 .idea/

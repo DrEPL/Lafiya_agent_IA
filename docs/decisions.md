@@ -5,6 +5,56 @@ Règle : si la réponse à "pourquoi ce choix ?" n'est pas ici, c'est une dette 
 
 ---
 
+## 2026-11-18 — ADR-013 : Traçabilité de l'ingestion dans MongoDB (source_documents, ingestion_runs, logs)
+
+**Contexte** : Le pipeline d'ingestion écrivait son rapport dans un fichier JSON local et ne laissait aucune trace dans MongoDB, alors que le CDC prévoit des collections dédiées (§8.1) et une journalisation de chaque document (§7.3 étape 13, §7.5, §9.2). En parallèle, l'API ne pouvait pas démarrer : Beanie 2.x n'accepte plus le client Motor (`TypeError` à `init_beanie`).
+
+**Décision** :
+- Ajout des modèles `SourceDocument` (`source_documents`) et `IngestionRun` (`ingestion_runs`) tels que définis au CDC §8.2. `IngestionRun` reprend en plus les champs de l'ancien rapport JSON (durée, provider, modèle d'embedding, collection).
+- Le statut de validation médicale vit dans `source_documents`, pas dans le code. L'ingestion crée chaque document en `pending` et le repasse en `pending` si son `document_hash` change. Seul le référent médical le passe en `validated` ou `rejected`.
+- Avant le chunking, le pipeline lit `source_documents` pour attribuer le statut aux chunks. Cette lecture vérifie aussi la connexion : sans MongoDB, l'ingestion s'arrête avant l'embedding (sauf `--dry-run`).
+- En fin d'exécution, même en cas d'échec : mise à jour de `source_documents`, insertion d'un `IngestionRun`, et écriture groupée (`insert_many`) des événements `document_ingested`, `document_failed` et `ingestion_failure` dans `logs`, source `scraper`, sans texte de document.
+- Le fichier `last_ingest_report.json` n'est plus produit. `scraped_docs.json` et `extracted_docs.json` restent des caches de texte extrait, pas des journaux.
+- Passage de Motor au client asynchrone PyMongo (`AsyncMongoClient`) dans `main.py`, `health.py` et le pipeline, conformément au CDC §8.1.
+
+**Limites connues** : le mode incrémental du CDC §7.5 (ne traiter que les `content_hash` absents) n'est pas encore implémenté ; chaque exécution est en mode `full`.
+
+**Décideurs** : CDC technique v0.2 (§7.3, §7.5, §7.6, §8.1, §8.2, §9.2) + DrEPL (développeur) (2026-11-18).
+
+---
+
+## 2026-11-18 — ADR-012 : Alignement du code d'ingestion et de configuration sur les ADR
+
+**Contexte** : Une relecture des ADR a révélé des écarts entre les décisions consignées et le code existant.
+
+**Décision** :
+- Métadonnées Qdrant conformes à ADR-006 et au CDC §7.4 : `source_url`, `document_title`, `publication_date`, `language`, `status`, `chunk_index`, `content_hash`, `document_id`, `document_hash`, `embedding_model`, `corpus_version`. Index de charge utile `keyword` sur `language` et `status` (CDC §6.3).
+- Statut de validation `pending` par défaut, stocké dans la collection MongoDB `source_documents` (voir ADR-013). Un document ne passe à `validated` qu'après relecture par le référent médical ; la pré-validation par le développeur (ADR-010) ne suffit pas. Aucune date de publication n'est inventée : le champ reste vide tant qu'elle n'est pas renseignée.
+- Embeddings OpenAI en production ramenés à 1 536 dimensions (le code utilisait 512, contraire à ADR-006).
+- Index TTL des logs calculé depuis `LOG_RETENTION_DAYS` au lieu d'une valeur codée en dur (ADR-008).
+- Modèle LLM par défaut corrigé en Haiku 5.5 (`claude-haiku-5-5`), conformément au CDC §4.1 et §6.4 (voir ADR-005).
+- `.env.example` complété avec les variables lues par le code (`EMBEDDING_PROVIDER`, `OLLAMA_BASE_URL`, `OLLAMA_EMBED_MODEL`, `QDRANT_LOCAL_URL`, `CORPUS_VERSION`) ; `EMBEDDING_MODEL` remplace `OPENAI_EMBED_MODEL` (ADR-009).
+- Conversions PDF (`data/extracted/`, `extracted_docs.json`) et rapport d'ingestion exclus de Git (ADR-009).
+
+**Conséquence** : la collection locale existante (anciens noms de champs, sans `status`) doit être réindexée.
+
+**Décideurs** : DrEPL (développeur) (2026-11-18).
+
+---
+
+## 2026-11-18 — ADR-011 : Mode développement local pour le RAG (Ollama + Qdrant Docker)
+
+**Contexte** : Les embeddings OpenAI et Qdrant Cloud sont payants ou contingentés, alors que la phase de développement demande des réingestions fréquentes du corpus.
+
+**Décision** :
+- Le provider d'embedding est choisi par `EMBEDDING_PROVIDER` : `ollama` en développement (`nomic-embed-text`, 768 dimensions, local et gratuit), `openai` en production (`text-embedding-3-small`, 1 536 dimensions, conforme à ADR-006).
+- Qdrant tourne en local via Docker Compose (`QDRANT_LOCAL_URL`, port 6333) ; Qdrant Cloud reste la cible de production (`QDRANT_URL`).
+- Les deux espaces vectoriels sont incompatibles : changer de provider impose de recréer la collection. `upsert.py` refuse d'écrire dans une collection de dimension différente.
+
+**Décideurs** : DrEPL (développeur) (2026-11-18).
+
+---
+
 ## 2026-11-12 — ADR-010 : Constitution et pré-validation du corpus documentaire RAG (30 PDF officiels + 11 fiches Web)
 
 **Contexte** : Alimentation de la base de connaissances vectorielle Qdrant Cloud pour le RAG. Nécessité d'assurer une couverture médicale solide, rigoureuse et exclusivement fondée sur des sources d'autorité pour la prévention du diabète et de l'hypertension artérielle en Afrique / UEMOA.
@@ -77,21 +127,22 @@ Règle : si la réponse à "pourquoi ce choix ?" n'est pas ici, c'est une dette 
 **Décision** :
 - Le corpus documentaire est constitué exclusivement de documents officiels de l'Organisation Mondiale de la Santé (OMS/WHO Fact Sheets, WHO IRIS, WHO AFRO).
 - Pipeline d'ingestion hors ligne : extraction, nettoyage, découpage en chunks (500 à 800 tokens, overlap 50-100 tokens), génération de vecteurs via `text-embedding-3-small` (1 536 dimensions) et stockage dans Qdrant Cloud.
-- Indexation avec métadonnées obligatoires : `source_url`, `document_title`, `publication_date`, `language`, `status=validated`. Seuls les chunks validés par le référent médical sont interrogés.
+- Indexation avec métadonnées obligatoires : `source_url`, `document_title`, `publication_date`, `language`, `status=validated`, complétées par `chunk_index`, `content_hash`, `document_id`, `document_hash`, `embedding_model` et `corpus_version` (CDC §7.4, voir ADR-012). Seuls les chunks validés par le référent médical sont interrogés.
 - Règle anti-hallucination : Si aucun extrait pertinent n'atteint le seuil de similarité (`RAG_SCORE_THRESHOLD`), le LLM n'est pas sollicité pour inventer une réponse. Le système renvoie un message standard d'indisponibilité de source avec orientation de consultation.
 
 **Décideurs** : CDC technique v0.2 (§6.3, §6.5, §7.1, §7.4) + DrEPL (développeur) (2026-11-09).
 
 ---
 
-## 2026-11-09 — ADR-005 : Orchestration d'agent par LangGraph et modèle Anthropic Claude 3.5 Haiku
+## 2026-11-09 — ADR-005 : Orchestration d'agent par LangGraph et modèle Anthropic Haiku 5.5
 
 **Contexte** : Le parcours de traitement d'une question nécessite des branchements conditionnels stricts (détection d'urgence, filtrage hors périmètre, triage linguistique, recherche RAG, évaluation de sécurité).
 
 **Décision** :
 - Utilisation de LangGraph pour modéliser le graphe d'états d'exécution.
 - Nœuds du graphe : `triage` -> `safety_rules` -> (`direct_reply` | `retrieve` -> `generate` -> `guardrail`) -> `send_whatsapp`.
-- Modèle LLM de génération : Anthropic Claude 3.5 Haiku (identifiant configuré via variable d'environnement `LLM_MODEL`). Choisi pour son ratio coût/vitesse très performant et sa rigueur dans le respect des prompts système sous contrainte.
+- Modèle LLM de génération : Anthropic Haiku 5.5 (identifiant `claude-haiku-5-5`, configuré via la variable d'environnement `LLM_MODEL`). Choisi pour son ratio coût/vitesse et sa rigueur dans le respect des prompts système sous contrainte.
+- Correction du 2026-11-18 : la première rédaction mentionnait Claude 3.5 Haiku, alors que le CDC (§4.1, §6.4) retient Haiku 5.5.
 - Prompt système intégrant l'interdiction de diagnostic/prescription et obligeant à répondre uniquement à partir des extraits fournis.
 
 **Décideurs** : CDC technique v0.2 (§4.1, §6.1, §6.4) + DrEPL (développeur) (2026-11-09).
@@ -131,10 +182,11 @@ Règle : si la réponse à "pourquoi ce choix ?" n'est pas ici, c'est une dette 
 
 ## 2026-11-09 — ADR-002 : Persistance opérationnelle via MongoDB Atlas et ODM Beanie 2.x
 
-**Contexte** : Besoin d'un stockage flexible, asynchrone et persistant pour les événements de journalisation (`LogEntry`), le suivi d'état des messages (`InboundMessage`), les profils pseudonymes (`UserProfile`), les répertoires de santé (`HealthFacility`) et les traces d'audit (`AnswerTrace`).
+**Contexte** : Besoin d'un stockage flexible, asynchrone et persistant pour les événements de journalisation (`LogEntry`), le suivi d'état des messages (`InboundMessage`), les profils pseudonymes (`UserProfile`), les répertoires de santé (`HealthFacility`), les traces d'audit (`AnswerTrace`), les documents sources et leur validation (`SourceDocument`) et les rapports d'ingestion (`IngestionRun`).
 
 **Décision** :
-- Utilisation de MongoDB Atlas (cluster gratuit au stade prototype) avec le driver asynchrone Motor et l'ODM Beanie 2.x.
+- Utilisation de MongoDB Atlas (cluster gratuit au stade prototype) avec l'ODM Beanie 2.x sur le client asynchrone de PyMongo (`AsyncMongoClient`), conformément au CDC §8.1.
+- Correction du 2026-11-18 : la première rédaction mentionnait le driver Motor, que Beanie 2.x ne prend plus en charge (voir ADR-013).
 - Remplacement des structures relationnelles héritées d'anciennes versions par des documents Pydantic typés avec initialisation via le cycle de vie FastAPI (`lifespan`).
 - Création automatique des index au démarrage de l'application (index uniques sur `wamid`, `user_hash` et index TTL automatiques sur les dates d'expiration).
 - Tâche quotidienne automatisée (planificateur) effectuant un `find_one` pour maintenir actif le cluster Atlas et prévenir la mise en veille automatique après 30 jours d'inactivité.

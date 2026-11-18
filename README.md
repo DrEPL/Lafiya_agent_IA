@@ -10,18 +10,28 @@ Assistant WhatsApp d'information et d'orientation sur le **diabète** et l'**hyp
 
 ## Architecture
 - **Web API** : FastAPI (réception webhook Meta WhatsApp, déduplication Redis, mise en file Taskiq).
-- **Worker** : Taskiq + LangGraph (triage, garde-fous, recherche vectorielle Qdrant, génération LLM Anthropic Claude).
-- **Stockage opérationnel & Logs** : MongoDB Atlas piloté par Beanie 2.x asynchrone (index TTL sur les événements).
+- **Worker** : Taskiq + LangGraph (triage, garde-fous, recherche vectorielle Qdrant, génération LLM Anthropic Haiku 5.5, identifiant dans `LLM_MODEL`).
+- **Stockage opérationnel & Logs** : MongoDB Atlas piloté par Beanie 2.x sur le client asynchrone PyMongo (index TTL sur les événements). Collections : `logs`, `inbound_messages`, `user_profiles`, `answer_traces`, `source_documents`, `ingestion_runs`, `health_facilities`, `emergency_contacts`.
 - **Cache & Déduplication** : Redis (TTL 7 jours sur les wamid).
-- **Base Vectorielle RAG** : Qdrant Cloud (`lafiya_corpus_who`, embeddings OpenAI `text-embedding-3-small`).
+- **Base Vectorielle RAG** : collection `lafiya_corpus_who`.
+  - Production : Qdrant Cloud, embeddings OpenAI `text-embedding-3-small` (1 536 dimensions).
+  - Développement : Qdrant local (Docker Compose), embeddings Ollama `nomic-embed-text` (768 dimensions). Voir ADR-011.
 
 ## Corpus Documentaire & Ingestion RAG
 - **11 fiches Web officielles** (OMS, OMS AFRO, IDF) converties en Markdown individuel dans [`data/sources_markdown/`](data/sources_markdown/).
 - **30 guides cliniques complets en PDF** issus de l'OMS et d'OMS AFRO dans [`data/pdf/`](data/pdf/) (modules HEARTS, WHO PEN, lignes directrices hypertension, diabète, nutrition, sel, activité physique, obésité).
-- Commande de collecte intégrale du corpus :
+- Collecte intégrale du corpus (scraping des pages Web et téléchargement des PDF) :
   ```powershell
   .venv\Scripts\python.exe scripts/ingest/scraper.py
   ```
+- Ingestion dans Qdrant (extraction, chunking, embedding, indexation). En développement, lancer d'abord `docker compose up -d` et `ollama pull nomic-embed-text` :
+  ```powershell
+  .venv\Scripts\python.exe -m scripts.ingest.run_ingest --skip-scrape
+  ```
+  Options : `--web-only`, `--pdf-only`, `--skip-scrape`, `--skip-extract`, `--dry-run`.
+- Traçabilité dans MongoDB (ADR-013) : rapport d'exécution dans `ingestion_runs`, un document par source dans `source_documents`, événements `document_ingested` / `document_failed` dans `logs`. MongoDB doit être joignable, sauf en `--dry-run`.
+- `scraped_docs.json` et `extracted_docs.json` sont des caches du texte extrait, utilisés par les options `--skip-*`. Ce ne sont pas des journaux.
+- Validation médicale : le statut de chaque document est stocké dans `source_documents` (`pending` à la création ou quand le contenu change, `validated` ou `rejected` par le référent médical). Seuls les chunks `validated` sont destinés à être interrogés. Un changement de statut n'atteint Qdrant qu'à l'ingestion suivante (ADR-006, ADR-013).
 
 ## Documentation
 - [Journal des Décisions d'Architecture (ADR)](docs/decisions.md)

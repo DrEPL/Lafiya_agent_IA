@@ -2,7 +2,7 @@
 
 Le provider actif est contrôlé par la variable d'environnement :
     EMBEDDING_PROVIDER=ollama   → nomic-embed-text (768 dims) — GRATUIT, local
-    EMBEDDING_PROVIDER=openai   → text-embedding-3-small (512 dims) — PAYANT, prod
+    EMBEDDING_PROVIDER=openai   → text-embedding-3-small (1536 dims) — PAYANT, prod
 
 Traitement par lots (batch) avec retry automatique sur erreurs transitoires.
 Conformité CDC §6.4 : embeddings déterministes, sources officielles uniquement.
@@ -25,8 +25,8 @@ OLLAMA_EMBED_MODEL = os.getenv("OLLAMA_EMBED_MODEL", "nomic-embed-text")
 OLLAMA_VECTOR_SIZE = 768
 
 # OpenAI (prod)
-OPENAI_EMBED_MODEL = os.getenv("OPENAI_EMBED_MODEL", "text-embedding-3-small")
-OPENAI_VECTOR_SIZE = 512
+OPENAI_EMBED_MODEL = os.getenv("EMBEDDING_MODEL", "text-embedding-3-small")
+OPENAI_VECTOR_SIZE = 1536  # CDC §6.3, ADR-006
 
 BATCH_SIZE = 32  # Taille de lot (conservatif pour Ollama)
 MAX_RETRIES = 5
@@ -36,6 +36,11 @@ INITIAL_BACKOFF = 2.0  # secondes
 def get_vector_size() -> int:
     """Retourne la taille du vecteur selon le provider actif."""
     return OLLAMA_VECTOR_SIZE if EMBEDDING_PROVIDER == "ollama" else OPENAI_VECTOR_SIZE
+
+
+def get_embedding_model() -> str:
+    """Retourne le nom du modèle d'embedding actif (métadonnée Qdrant, CDC §7.4)."""
+    return OLLAMA_EMBED_MODEL if EMBEDDING_PROVIDER == "ollama" else OPENAI_EMBED_MODEL
 
 
 # ------------------------------------------------------------------ Ollama

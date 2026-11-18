@@ -9,7 +9,7 @@ from typing import Any
 
 import redis.asyncio as aioredis
 from fastapi import APIRouter, Response, status
-from motor.motor_asyncio import AsyncIOMotorClient
+from pymongo import AsyncMongoClient
 from qdrant_client import AsyncQdrantClient
 
 from app.core.config import get_settings
@@ -42,10 +42,11 @@ async def readiness_check(response: Response) -> dict[str, Any]:
 
     # 2. Vérification MongoDB Atlas
     try:
-        m = AsyncIOMotorClient(settings.MONGODB_URI, serverSelectionTimeoutMS=2000)
-        db = m[settings.MONGODB_DB]
-        await db.command("ping")
-        m.close()
+        m: AsyncMongoClient = AsyncMongoClient(settings.MONGODB_URI, serverSelectionTimeoutMS=2000)
+        try:
+            await m[settings.MONGODB_DB].command("ping")
+        finally:
+            await m.close()
         checks["mongodb"] = "ok"
     except Exception as e:
         checks["mongodb"] = f"error: {e}"

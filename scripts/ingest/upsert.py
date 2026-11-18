@@ -3,10 +3,11 @@
 Crée la collection si elle n'existe pas.
 Taille des vecteurs adaptée au provider actif :
     EMBEDDING_PROVIDER=ollama  → 768 dims (nomic-embed-text)
-    EMBEDDING_PROVIDER=openai  → 512 dims (text-embedding-3-small)
+    EMBEDDING_PROVIDER=openai  → 1536 dims (text-embedding-3-small)
 
 Upsert par lots de 100 points — idempotent grâce aux IDs uuid5.
-Conformité CDC §6.3 : collection unique lafiya_corpus_who.
+Conformité CDC §6.3 et §7.4, ADR-006 : collection unique lafiya_corpus_who,
+métadonnées obligatoires, index de charge utile sur language et status.
 """
 
 import logging
@@ -15,12 +16,13 @@ import os
 from qdrant_client import QdrantClient
 from qdrant_client.http.models import (
     Distance,
+    PayloadSchemaType,
     PointStruct,
     VectorParams,
 )
 
 from scripts.ingest.chunker import TextChunk
-from scripts.ingest.embedder import get_vector_size
+from scripts.ingest.embedder import get_embedding_model, get_vector_size
 
 logger = logging.getLogger("lafiya.upsert")
 
@@ -28,6 +30,10 @@ BATCH_SIZE = 100
 
 # Payload additionnel pour traçabilité
 EMBEDDING_PROVIDER = os.getenv("EMBEDDING_PROVIDER", "ollama")
+CORPUS_VERSION = os.getenv("CORPUS_VERSION", "v1")
+
+# Champs filtrés à la recherche (CDC §6.3) : index de charge utile requis
+INDEXED_PAYLOAD_FIELDS = ("language", "status")
 
 
 def _build_client(qdrant_url: str, qdrant_api_key: str) -> QdrantClient:
@@ -68,18 +74,25 @@ def _ensure_collection(
                 "Supprimez la collection manuellement (Qdrant Dashboard) et relancez."
             )
         logger.info("Collection '%s' déjà existante (%d dims).", collection_name, existing_size)
-        return
+    else:
+        client.create_collection(
+            collection_name=collection_name,
+            vectors_config=VectorParams(size=vector_size, distance=Distance.COSINE),
+        )
+        logger.info(
+            "Collection '%s' créée (%d dims, cosinus, provider=%s).",
+            collection_name,
+            vector_size,
+            EMBEDDING_PROVIDER,
+        )
 
-    client.create_collection(
-        collection_name=collection_name,
-        vectors_config=VectorParams(size=vector_size, distance=Distance.COSINE),
-    )
-    logger.info(
-        "Collection '%s' créée (%d dims, cosinus, provider=%s).",
-        collection_name,
-        vector_size,
-        EMBEDDING_PROVIDER,
-    )
+    # Création idempotente des index de charge utile (filtres language / status)
+    for field_name in INDEXED_PAYLOAD_FIELDS:
+        client.create_payload_index(
+            collection_name=collection_name,
+            field_name=field_name,
+            field_schema=PayloadSchemaType.KEYWORD,
+        )
 
 
 def upsert_embeddings(
@@ -100,6 +113,7 @@ def upsert_embeddings(
         Nombre de points effectivement upsertés.
     """
     vector_size = get_vector_size()
+    embedding_model = get_embedding_model()
     client = _build_client(qdrant_url, qdrant_api_key)
     _ensure_collection(client, collection_name, vector_size)
 
@@ -115,13 +129,22 @@ def upsert_embeddings(
                 id=chunk.chunk_id,
                 vector=vector,
                 payload={
-                    "source": chunk.source,
-                    "url": chunk.url,
-                    "title": chunk.title,
+                    # Métadonnées obligatoires (CDC §7.4, ADR-006)
+                    "source_url": chunk.url,
+                    "document_title": chunk.title,
+                    "publication_date": chunk.publication_date,
                     "language": chunk.language,
+                    "status": chunk.status,
+                    "chunk_index": chunk.chunk_index,
+                    "content_hash": chunk.content_hash,
+                    "document_id": chunk.document_id,
+                    "document_hash": chunk.document_hash,
+                    "embedding_model": embedding_model,
+                    "corpus_version": CORPUS_VERSION,
+                    # Métadonnées complémentaires
+                    "source": chunk.source,
                     "topic": chunk.topic,
                     "doc_type": chunk.doc_type,
-                    "chunk_index": chunk.chunk_index,
                     "total_chunks": chunk.total_chunks,
                     "token_count": chunk.token_count,
                     "text": chunk.text,

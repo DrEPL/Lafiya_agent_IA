@@ -6,6 +6,8 @@ Conformité CDC (§8.2) :
 - UserProfile : profil pseudonyme de l'utilisateur (user_hash).
 - HealthFacility & EmergencyContact : répertoires vérifiés de santé et urgences.
 - AnswerTrace : trace technique des réponses (chunks RAG, tokens, timings).
+- SourceDocument : documents du corpus et statut de validation médicale (§7.6).
+- IngestionRun : rapport de chaque exécution du pipeline d'ingestion (§7.5).
 """
 
 from datetime import UTC, datetime
@@ -15,6 +17,13 @@ from typing import Annotated
 from beanie import Document, Indexed
 from pydantic import Field
 from pymongo import ASCENDING, IndexModel
+
+from app.core.config import get_settings
+
+# Rétention des logs pilotée par LOG_RETENTION_DAYS (ADR-008, CDC §9.7).
+# La valeur est lue à la création de l'index : la modifier ensuite demande
+# une opération collMod sur l'index existant.
+LOG_RETENTION_SECONDS = get_settings().LOG_RETENTION_DAYS * 24 * 3600
 
 
 def utcnow() -> datetime:
@@ -55,7 +64,7 @@ class LogEntry(Document):
             IndexModel([("message_id", ASCENDING), ("timestamp", ASCENDING)]),
             IndexModel(
                 [("timestamp", ASCENDING)],
-                expireAfterSeconds=30 * 24 * 3600,
+                expireAfterSeconds=LOG_RETENTION_SECONDS,
                 name="ttl_timestamp",
             ),
         ]
@@ -157,3 +166,51 @@ class AnswerTrace(Document):
 
     class Settings:
         name = "answer_traces"
+
+
+class ValidationStatus(StrEnum):
+    PENDING = "pending"
+    VALIDATED = "validated"
+    REJECTED = "rejected"
+
+
+class SourceDocument(Document):
+    """Document source du corpus et son statut de validation médicale.
+
+    L'ingestion crée chaque document en "pending" et le repasse en "pending"
+    si son contenu change. Seul le référent médical le passe en "validated"
+    ou "rejected" (CDC §7.6 : aucun document intégré sans validation).
+    """
+
+    source_url: Annotated[str, Indexed(unique=True)]
+    title: str
+    publication_date: datetime | None = None
+    language: str  # "fr", "en", "wo"
+    document_hash: str
+    license: str | None = None  # à relever document par document
+    status: ValidationStatus = ValidationStatus.PENDING
+    validated_at: datetime | None = None  # validateur : rôle, pas de nom en dur
+    chunk_count: int = 0  # chunks effectivement indexés dans Qdrant
+    ingested_at: datetime = Field(default_factory=utcnow)
+
+    class Settings:
+        name = "source_documents"
+
+
+class IngestionRun(Document):
+    """Rapport d'exécution du script d'ingestion (CDC §7.5)."""
+
+    started_at: datetime = Field(default_factory=utcnow)
+    finished_at: datetime | None = None
+    mode: str = "incremental"  # "incremental" | "full"
+    new_documents: int = 0
+    chunks_added: int = 0
+    failures: list[str] = Field(default_factory=list)
+    documents_processed: int = 0
+    chunks_total: int = 0
+    embedding_provider: str | None = None
+    embedding_model: str | None = None
+    collection: str | None = None
+
+    class Settings:
+        name = "ingestion_runs"

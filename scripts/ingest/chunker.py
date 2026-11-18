@@ -13,6 +13,7 @@ Accepte deux types de sources :
   - ExtractedDocument (guides PDF extraits)
 """
 
+import hashlib
 import logging
 import uuid
 from dataclasses import dataclass
@@ -35,7 +36,12 @@ _enc = tiktoken.get_encoding(ENCODING_NAME)
 class TextChunk:
     """Chunk de texte prêt pour l'embedding."""
 
-    chunk_id: str  # uuid5 déterministe (source_key + index)
+    chunk_id: str  # uuid5 déterministe (document_id + index)
+    document_id: str  # identifiant stable du document (URL source)
+    document_hash: str  # SHA-256 du texte complet du document
+    content_hash: str  # SHA-256 du texte du chunk (détection de doublons)
+    publication_date: str | None
+    status: str  # pending | validated | rejected
     url: str
     source: str
     topic: str
@@ -51,6 +57,32 @@ class TextChunk:
 
 def _count_tokens(text: str) -> int:
     return len(_enc.encode(text))
+
+
+def _sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+@dataclass(frozen=True)
+class KnownDocument:
+    """État d'un document déjà enregistré dans source_documents (MongoDB)."""
+
+    status: str
+    document_hash: str
+    publication_date: str | None
+
+
+def _resolve_validation(known: KnownDocument | None, document_hash: str) -> tuple[str, str | None]:
+    """Retourne le statut et la date de publication applicables aux chunks.
+
+    Un document inconnu, ou dont le contenu a changé depuis sa validation,
+    repasse en "pending" (CDC §7.6 : aucun document intégré sans validation).
+    """
+    if known is None:
+        return "pending", None
+    if known.document_hash != document_hash:
+        return "pending", known.publication_date
+    return known.status, known.publication_date
 
 
 def _split_into_chunks(text: str, title: str) -> list[str]:
@@ -120,15 +152,24 @@ def _make_chunks_from_raw(
     title: str,
     doc_type: str,
     scraped_at: str,
+    document_text: str,
+    known: KnownDocument | None,
 ) -> list[TextChunk]:
     """Construit des TextChunk à partir des segments bruts."""
     total = len(raw_chunks)
+    document_hash = _sha256(document_text)
+    status, publication_date = _resolve_validation(known, document_hash)
     result: list[TextChunk] = []
     for idx, chunk_text in enumerate(raw_chunks):
         chunk_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{source_key}#{idx}"))
         result.append(
             TextChunk(
                 chunk_id=chunk_id,
+                document_id=source_key,
+                document_hash=document_hash,
+                content_hash=_sha256(chunk_text),
+                publication_date=publication_date,
+                status=status,
                 url=url,
                 source=source,
                 topic=topic,
@@ -145,8 +186,12 @@ def _make_chunks_from_raw(
     return result
 
 
-def chunk_documents(documents: list[ScrapedDocument]) -> list[TextChunk]:
+def chunk_documents(
+    documents: list[ScrapedDocument],
+    known_documents: dict[str, KnownDocument] | None = None,
+) -> list[TextChunk]:
     """Transforme une liste de documents web scrapés en chunks prêts à l'embedding."""
+    known_map = known_documents or {}
     all_chunks: list[TextChunk] = []
 
     for doc in documents:
@@ -166,6 +211,8 @@ def chunk_documents(documents: list[ScrapedDocument]) -> list[TextChunk]:
             title=doc.title,
             doc_type="web",
             scraped_at=doc.scraped_at,
+            document_text=doc.text,
+            known=known_map.get(doc.url),
         )
         all_chunks.extend(chunks)
 
@@ -183,16 +230,19 @@ def chunk_documents(documents: list[ScrapedDocument]) -> list[TextChunk]:
 def chunk_pdf_documents(
     pdf_docs: list[ExtractedDocument],
     scraped_at: str,
+    known_documents: dict[str, KnownDocument] | None = None,
 ) -> list[TextChunk]:
     """Transforme une liste de documents PDF extraits en chunks prêts à l'embedding.
 
     Args:
         pdf_docs: Résultat de extract_all_pdfs().
         scraped_at: Horodatage ISO 8601 de l'exécution du pipeline.
+        known_documents: État de validation par URL source (source_documents).
 
     Returns:
         Liste de TextChunk avec doc_type="pdf".
     """
+    known_map = known_documents or {}
     all_chunks: list[TextChunk] = []
 
     for doc in pdf_docs:
@@ -212,6 +262,8 @@ def chunk_pdf_documents(
             title=doc.title,
             doc_type="pdf",
             scraped_at=scraped_at,
+            document_text=doc.text,
+            known=known_map.get(doc.source_url),
         )
         all_chunks.extend(chunks)
 

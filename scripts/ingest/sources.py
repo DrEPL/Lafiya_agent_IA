@@ -1,7 +1,11 @@
 """Catalogue complet des sources de données de Lafiya (Pages Web et Guides PDF).
 
-Conformité CDC §6.1 : organisations officielles reconnues (OMS, OMS AFRO, IDF).
+Sources cibles : CDC §7.2 (OMS, WHO IRIS, OMS AFRO). Les 4 fiches IDF ont été
+ajoutées par ADR-010 et ne figurent pas dans la liste du CDC.
 Contient 11 pages web officielles et 30 guides cliniques complets en PDF.
+
+Le statut de validation médicale n'est pas porté par ce catalogue : il vit
+dans la collection MongoDB source_documents (CDC §7.6, §8.2, ADR-013).
 """
 
 from dataclasses import dataclass

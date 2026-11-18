@@ -9,11 +9,10 @@ Gère le cycle de vie applicatif (lifespan) :
 import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from typing import Any, cast
 
 from beanie import init_beanie
 from fastapi import FastAPI
-from motor.motor_asyncio import AsyncIOMotorClient
+from pymongo import AsyncMongoClient
 
 from app.api.health import router as health_router
 from app.core.config import get_settings
@@ -22,7 +21,9 @@ from app.models.schemas import (
     EmergencyContact,
     HealthFacility,
     InboundMessage,
+    IngestionRun,
     LogEntry,
+    SourceDocument,
     UserProfile,
 )
 
@@ -35,11 +36,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     settings = get_settings()
     logger.info("Démarrage de Lafiya Web API (env: %s)...", settings.ENVIRONMENT)
 
-    # Initialisation MongoDB + Beanie
-    mongo_client = AsyncIOMotorClient(settings.MONGODB_URI)
-    db = mongo_client[settings.MONGODB_DB]
+    # Initialisation MongoDB + Beanie 2.x (client asynchrone PyMongo, CDC §8.1)
+    mongo_client: AsyncMongoClient = AsyncMongoClient(settings.MONGODB_URI)
     await init_beanie(
-        database=cast(Any, db),
+        database=mongo_client[settings.MONGODB_DB],
         document_models=[
             LogEntry,
             InboundMessage,
@@ -47,6 +47,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
             HealthFacility,
             EmergencyContact,
             AnswerTrace,
+            SourceDocument,
+            IngestionRun,
         ],
     )
     logger.info("MongoDB & ODM Beanie initialisés avec succès.")
@@ -54,7 +56,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     yield
 
     # Arrêt propre
-    mongo_client.close()
+    await mongo_client.close()
     logger.info("Arrêt de Lafiya Web API : connexions fermées.")
 
 
