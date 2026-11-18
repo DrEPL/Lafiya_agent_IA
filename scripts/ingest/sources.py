@@ -2,7 +2,8 @@
 
 Sources cibles : CDC §7.2 (OMS, WHO IRIS, OMS AFRO). Les 4 fiches IDF ont été
 ajoutées par ADR-010 et ne figurent pas dans la liste du CDC.
-Contient 11 pages web officielles et 30 guides cliniques complets en PDF.
+Contient 11 pages web officielles et 26 guides cliniques complets en PDF
+(4 PDF retirés le 2026-11-19, voir ADR-015).
 
 Le statut de validation médicale n'est pas porté par ce catalogue : il vit
 dans la collection MongoDB source_documents (CDC §7.6, §8.2, ADR-013).
@@ -116,7 +117,7 @@ SOURCES: list[SourceEntry] = [
     ),
 ]
 
-# ---------------------------------------------------------------- Guides Officiels PDF (30 guides)
+# ---------------------------------------------------------------- Guides Officiels PDF (26 guides)
 PDF_SOURCES: list[PdfSourceEntry] = [
     # 1. Prise en charge & Diagnostic HTA / MCV (HEARTS & OMS)
     PdfSourceEntry(
@@ -219,13 +220,6 @@ PDF_SOURCES: list[PdfSourceEntry] = [
         handle="10665/375525",
     ),
     PdfSourceEntry(
-        filename="OMS_Indicateurs_Suivi_Diabete_Etablissements_Sante.pdf",
-        description="Indicateurs de suivi du diabète dans les établissements de santé",
-        topic="diabete",
-        language="fr",
-        handle="10665/374668",
-    ),
-    PdfSourceEntry(
         filename="OMS_Cadre_Action_Prevention_Maitrise_Diabete.pdf",
         description="Cadre d'action sur la prévention et la maîtrise du diabète",
         topic="diabete",
@@ -239,13 +233,6 @@ PDF_SOURCES: list[PdfSourceEntry] = [
         topic="hta",
         language="fr",
         handle="10665/85224",
-    ),
-    PdfSourceEntry(
-        filename="OMS_Lignes_Directrices_Substituts_Sel_Faible_Sodium.pdf",
-        description="Lignes directrices OMS : Substituts du sel à faible teneur en sodium",
-        topic="hta",
-        language="fr",
-        handle="10665/375782",
     ),
     PdfSourceEntry(
         filename="OMS_Lignes_Directrices_Apport_Graisses_Totales_Prevention_Poids.pdf",
@@ -291,13 +278,6 @@ PDF_SOURCES: list[PdfSourceEntry] = [
         language="fr",
         handle="10665/204176",
     ),
-    PdfSourceEntry(
-        filename="OMS_Approches_Prevention_Obesite_Population.pdf",
-        description="Approches de la prévention de l'obésité dans la population",
-        topic="general",
-        language="fr",
-        handle="10665/75153",
-    ),
     # 6. Spécificités Afrique & Soins primaires en ressources limitées
     PdfSourceEntry(
         filename="OMS_AFRO_Maladies_Cardiovasculaires_Region_Africaine.pdf",
@@ -326,12 +306,5 @@ PDF_SOURCES: list[PdfSourceEntry] = [
         topic="general",
         language="en",
         handle="10665/334181",
-    ),
-    PdfSourceEntry(
-        filename="OMS_Suivi_Maladies_Non_Transmissibles_Etablissements_Sante.pdf",
-        description="Suivi des maladies non transmissibles dans les centres de santé",
-        topic="general",
-        language="fr",
-        handle="10665/358814",
     ),
 ]

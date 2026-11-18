@@ -74,6 +74,39 @@ def _embed_openai(texts: list[str], api_key: str) -> list[list[float]]:
     return [obj.embedding for obj in response.data]
 
 
+# ------------------------------------------------------------------ Repli
+
+
+def _is_input_error(exc: Exception) -> bool:
+    """Erreur liée au contenu d'un texte : réessayer le lot entier ne sert à rien."""
+    return "exceeds the context length" in str(exc)
+
+
+def _embed_one_by_one(
+    batch: list[TextChunk],
+    provider: str,
+    api_key: str,
+) -> list[tuple[TextChunk, list[float]]]:
+    """Vectorise un lot chunk par chunk pour n'écarter que les chunks fautifs."""
+    results: list[tuple[TextChunk, list[float]]] = []
+    for chunk in batch:
+        try:
+            if provider == "ollama":
+                vector = _embed_ollama([chunk.text])[0]
+            else:
+                vector = _embed_openai([chunk.text], api_key)[0]
+            results.append((chunk, vector))
+        except Exception as exc:
+            logger.error(
+                "  Chunk écarté (%s #%d, %d caractères) : %s",
+                chunk.document_id,
+                chunk.chunk_index,
+                len(chunk.text),
+                exc,
+            )
+    return results
+
+
 # ------------------------------------------------------------------ Public API
 
 
@@ -133,12 +166,17 @@ def embed_chunks(
                     logger.error("  Clé API invalide (401) — vérifiez OPENAI_API_KEY dans .env")
                     return results
 
-                if attempt == MAX_RETRIES:
-                    logger.error(
-                        "  Batch %d abandonné après %d tentatives : %s",
+                if _is_input_error(exc) or attempt == MAX_RETRIES:
+                    # Repli : un chunk fautif ne doit pas faire perdre tout le lot
+                    logger.warning(
+                        "  Batch %d en échec (%s) — repli chunk par chunk",
                         batch_num,
-                        MAX_RETRIES,
                         exc,
+                    )
+                    recovered = _embed_one_by_one(batch, provider, api_key)
+                    results.extend(recovered)
+                    logger.info(
+                        "  Batch %d : %d/%d chunks récupérés", batch_num, len(recovered), len(batch)
                     )
                     break
 

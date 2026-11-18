@@ -15,6 +15,7 @@ Accepte deux types de sources :
 
 import hashlib
 import logging
+import re
 import uuid
 from dataclasses import dataclass
 
@@ -63,6 +64,20 @@ def _sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+# Artefacts de mise en page (CDC §7.3 étape 9) : points de suite des sommaires
+# ("Contents ........ 52", ". . . ."), ellipses répétées, lignes de soulignés.
+# Le tokenizer cl100k les compresse, mais celui de nomic-embed-text compte
+# chaque caractère et dépasse alors sa fenêtre de contexte.
+_LEADER_RE = re.compile(r"(?:[.\u2026\u00b7_]\s?){4,}")
+_SPACES_RE = re.compile(r"[ \t]{2,}")
+
+
+def _clean_text(text: str) -> str:
+    """Retire les artefacts de mise en page avant le découpage."""
+    text = _LEADER_RE.sub(" ", text)
+    return _SPACES_RE.sub(" ", text)
+
+
 @dataclass(frozen=True)
 class KnownDocument:
     """État d'un document déjà enregistré dans source_documents (MongoDB)."""
@@ -92,6 +107,7 @@ def _split_into_chunks(text: str, title: str) -> list[str]:
     title_tokens = _count_tokens(title_prefix)
     effective_size = CHUNK_SIZE_TOKENS - title_tokens
 
+    text = _clean_text(text)
     paragraphs = [p.strip() for p in text.split("\n\n") if p.strip()]
 
     chunks: list[str] = []

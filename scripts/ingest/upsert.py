@@ -16,6 +16,10 @@ import os
 from qdrant_client import QdrantClient
 from qdrant_client.http.models import (
     Distance,
+    FieldCondition,
+    Filter,
+    FilterSelector,
+    MatchAny,
     PayloadSchemaType,
     PointStruct,
     VectorParams,
@@ -32,8 +36,9 @@ BATCH_SIZE = 100
 EMBEDDING_PROVIDER = os.getenv("EMBEDDING_PROVIDER", "ollama")
 CORPUS_VERSION = os.getenv("CORPUS_VERSION", "v1")
 
-# Champs filtrés à la recherche (CDC §6.3) : index de charge utile requis
-INDEXED_PAYLOAD_FIELDS = ("language", "status")
+# Champs filtrés : language et status à la recherche (CDC §6.3),
+# document_id pour le remplacement des chunks d'un document (CDC §7.5)
+INDEXED_PAYLOAD_FIELDS = ("language", "status", "document_id")
 
 
 def _build_client(qdrant_url: str, qdrant_api_key: str) -> QdrantClient:
@@ -100,14 +105,18 @@ def upsert_embeddings(
     qdrant_url: str,
     qdrant_api_key: str,
     collection_name: str,
+    replace_document_ids: set[str] | None = None,
 ) -> int:
     """Indexe les vecteurs dans Qdrant.
 
     Args:
-        embedded:        Paires (chunk, vecteur) issues de l'embedder.
-        qdrant_url:      URL du serveur Qdrant (local ou Cloud).
-        qdrant_api_key:  Clé API Qdrant (vide pour usage local).
-        collection_name: Nom de la collection cible.
+        embedded:             Paires (chunk, vecteur) issues de l'embedder.
+        qdrant_url:           URL du serveur Qdrant (local ou Cloud).
+        qdrant_api_key:       Clé API Qdrant (vide pour usage local).
+        collection_name:      Nom de la collection cible.
+        replace_document_ids: Documents dont les anciens points sont supprimés
+                              avant l'écriture (CDC §7.5) : un nouveau découpage
+                              laisserait sinon des chunks orphelins.
 
     Returns:
         Nombre de points effectivement upsertés.
@@ -116,6 +125,25 @@ def upsert_embeddings(
     embedding_model = get_embedding_model()
     client = _build_client(qdrant_url, qdrant_api_key)
     _ensure_collection(client, collection_name, vector_size)
+
+    if replace_document_ids:
+        client.delete(
+            collection_name=collection_name,
+            points_selector=FilterSelector(
+                filter=Filter(
+                    must=[
+                        FieldCondition(
+                            key="document_id", match=MatchAny(any=sorted(replace_document_ids))
+                        )
+                    ]
+                )
+            ),
+            wait=True,
+        )
+        logger.info(
+            "Anciens points supprimés pour %d documents avant réécriture.",
+            len(replace_document_ids),
+        )
 
     total_upserted = 0
     total_batches = (len(embedded) + BATCH_SIZE - 1) // BATCH_SIZE

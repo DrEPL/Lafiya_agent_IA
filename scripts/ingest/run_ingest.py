@@ -5,7 +5,7 @@ Exécution :
 
 Étapes :
     1. Scraping des 11 sources web officielles (httpx + BeautifulSoup)
-    2. Extraction du texte des 30 PDF OMS (pdfplumber → pypdf fallback)
+    2. Extraction du texte des PDF OMS du catalogue (pdfplumber → pypdf fallback)
     3. Découpage en chunks (512 tokens, overlap 64, préservation paragraphes)
     4. Embedding (Ollama nomic-embed-text en dev / OpenAI text-embedding-3-small en prod)
     5. Indexation dans Qdrant (local Docker en dev / Qdrant Cloud en prod)
@@ -81,7 +81,9 @@ def _load_scraped_docs() -> list[ScrapedDocument]:
         logger.error("Fichier introuvable : %s — lancez sans --skip-scrape", SCRAPED_DOCS_PATH)
         sys.exit(1)
     raw = json.loads(SCRAPED_DOCS_PATH.read_text(encoding="utf-8"))
-    return [ScrapedDocument(**d) for d in raw]
+    catalog_urls = {s.url for s in SOURCES}
+    # Le catalogue fait foi : une source retirée n'est pas réintroduite par le cache
+    return [ScrapedDocument(**d) for d in raw if d["url"] in catalog_urls]
 
 
 def _save_scraped_docs(docs: list[ScrapedDocument]) -> None:
@@ -106,7 +108,9 @@ def _load_extracted_docs() -> list[ExtractedDocument]:
         logger.error("Fichier introuvable : %s — lancez sans --skip-extract", EXTRACTED_DOCS_PATH)
         sys.exit(1)
     raw = json.loads(EXTRACTED_DOCS_PATH.read_text(encoding="utf-8"))
-    return [ExtractedDocument(**d) for d in raw]
+    catalog_files = {p.filename for p in PDF_SOURCES}
+    # Le catalogue fait foi : un PDF retiré n'est pas réintroduit par le cache
+    return [ExtractedDocument(**d) for d in raw if d["filename"] in catalog_files]
 
 
 # ------------------------------------------------------------------ Main
@@ -283,6 +287,7 @@ def main() -> None:
             qdrant_url=qdrant_url,
             qdrant_api_key=qdrant_api_key,
             collection_name=qdrant_collection,
+            replace_document_ids={chunk.document_id for chunk in all_chunks},
         )
         indexed_ids = {chunk.chunk_id for chunk, _ in embedded}
 

@@ -5,6 +5,42 @@ Règle : si la réponse à "pourquoi ce choix ?" n'est pas ici, c'est une dette 
 
 ---
 
+## 2026-11-19 — ADR-015 : Retrait de 4 PDF du corpus (fichiers erronés et PDF non exploitable)
+
+**Contexte** : L'examen des chunks rejetés à l'embedding a montré que trois PDF ne correspondaient pas à leur entrée du catalogue : le handle IRIS pointait vers un autre document. Un quatrième PDF ne contenait pas de texte extractible.
+
+| Fichier du catalogue | Contenu réel |
+|---|---|
+| `OMS_Indicateurs_Suivi_Diabete_Etablissements_Sante.pdf` (`10665/374668`) | Rapport sur la tuberculose, OMS Pacifique occidental, en chinois |
+| `OMS_Lignes_Directrices_Substituts_Sel_Faible_Sodium.pdf` (`10665/375782`) | Compte rendu d'atelier sur les soins primaires, OMS Pacifique occidental |
+| `OMS_Approches_Prevention_Obesite_Population.pdf` (`10665/75153`) | Étude « Tobacco and Poverty in the Philippines » |
+| `OMS_Suivi_Maladies_Non_Transmissibles_Etablissements_Sante.pdf` (`10665/358814`) | PDF sans texte extractible (scanné probable) |
+
+**Décision** :
+- Retrait des 4 entrées du catalogue `sources.py` et des 4 fichiers de `data/pdf/`. Le corpus compte désormais 26 PDF et 11 fiches Web.
+- Suppression des 701 points Qdrant correspondants.
+- Dans MongoDB, les trois documents indexés passent en `rejected` au lieu d'être effacés : `source_documents` est à conservation permanente (CDC §8.1). Un événement `document_removed` est consigné dans `logs` pour chacun, avec le motif.
+- Le pipeline filtre désormais les caches (`scraped_docs.json`, `extracted_docs.json`) par le catalogue : une source retirée ne peut pas être réintroduite par un cache.
+
+**Conséquence** : les trois sujets visés (indicateurs de suivi du diabète, substituts du sel, prévention de l'obésité) ne sont plus couverts par ces documents. Les bons documents restent à identifier sur IRIS.
+
+**Décideurs** : DrEPL (développeur) (2026-11-19).
+
+---
+
+## 2026-11-18 — ADR-014 : Nettoyage des artefacts de mise en page et robustesse de l'embedding
+
+**Contexte** : La réindexation des PDF a laissé 128 chunks hors de Qdrant. Ollama refusait 5 chunks (« input length exceeds the context length »), presque tous des sommaires à points de suite (`Contents ........ 52`). Le découpage compte les tokens avec cl100k, qui compresse ces suites, alors que le tokenizer de `nomic-embed-text` compte chaque caractère. Chaque refus faisait abandonner tout le lot de 32 chunks après 5 tentatives inutiles.
+
+**Décision** :
+- Nettoyage avant découpage (CDC §7.3 étape 9) : suppression des points de suite, ellipses répétées et lignes de soulignés. Les points de ponctuation ordinaires et les ellipses de trois points sont conservés. Le `document_hash` reste calculé sur le texte brut extrait.
+- Embedder : une erreur liée au contenu n'est plus réessayée. Un lot en échec est repris chunk par chunk, et seul le chunk fautif est écarté et journalisé.
+- Remplacement des chunks d'un document (CDC §7.5) : avant l'écriture, les anciens points des documents traités sont supprimés par `document_id`, avec un index de charge utile dédié. Un nouveau découpage ne laisse plus de chunks orphelins.
+
+**Décideurs** : DrEPL (développeur) (2026-11-18).
+
+---
+
 ## 2026-11-18 — ADR-013 : Traçabilité de l'ingestion dans MongoDB (source_documents, ingestion_runs, logs)
 
 **Contexte** : Le pipeline d'ingestion écrivait son rapport dans un fichier JSON local et ne laissait aucune trace dans MongoDB, alors que le CDC prévoit des collections dédiées (§8.1) et une journalisation de chaque document (§7.3 étape 13, §7.5, §9.2). En parallèle, l'API ne pouvait pas démarrer : Beanie 2.x n'accepte plus le client Motor (`TypeError` à `init_beanie`).
