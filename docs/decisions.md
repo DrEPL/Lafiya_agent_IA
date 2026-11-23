@@ -5,6 +5,25 @@ Règle : si la réponse à "pourquoi ce choix ?" n'est pas ici, c'est une dette 
 
 ---
 
+## 2026-11-23 — ADR-016 : Voyage AI remplace OpenAI pour les embeddings de production
+
+**Contexte** : L'achat de crédits OpenAI n'aboutit pas, alors que le CDC (§4.1, §6.3) et ADR-006 prévoient `text-embedding-3-small`. Une clé Anthropic est disponible, mais Anthropic ne propose aucun modèle d'embeddings ; il recommande Voyage AI. Le LLM reste Anthropic Haiku 5.5 (ADR-005), sans changement.
+
+**Options étudiées** : `bge-m3` via Ollama (gratuit, multilingue, mais Ollama à héberger en production), conserver `nomic-embed-text` (surtout entraîné sur l'anglais, alors que le corpus est majoritairement en français), Voyage AI (service géré, payant au-delà d'un quota gratuit).
+
+**Décision** :
+- Provider de production `voyage`, modèle `voyage-4` (« general-purpose and multilingual retrieval »), vecteurs de 1 024 dimensions, distance cosinus. Documentation Voyage consultée le 2026-11-23 : 200 millions de tokens gratuits, puis 0,06 $ par million ; une ingestion complète consomme environ 1,6 million de tokens.
+- Appel direct de l'API REST (`POST https://api.voyageai.com/v1/embeddings`) avec `httpx`, déjà présent dans les dépendances : aucun SDK ajouté. `input_type="document"` à l'ingestion ; la recherche devra utiliser `input_type="query"`. `truncation=false` : un texte trop long échoue au lieu d'être tronqué en silence.
+- Gestion d'erreurs : 401/403 arrête l'embedding, 429 attend le délai `Retry-After` (60 s par défaut), 400/413/422 déclenche le repli chunk par chunk (ADR-014). La taille des lots (`EMBEDDING_BATCH_SIZE`) est réglable pour s'adapter au quota du compte.
+- Ollama `nomic-embed-text` reste disponible en développement (`EMBEDDING_PROVIDER=ollama`). Les deux espaces vectoriels sont incompatibles : changer de provider impose de recréer la collection Qdrant.
+- Le code OpenAI est retiré. Les scripts d'ingestion lisent désormais leur configuration dans `.env` via `get_settings()`, comme l'application : auparavant, `os.getenv` ignorait ce fichier.
+
+**Écart au CDC** : §4.1 et §6.3 (`text-embedding-3-small`, 1 536 dimensions) ne sont plus suivis sur ce point.
+
+**Décideurs** : DrEPL (développeur) (2026-11-23).
+
+---
+
 ## 2026-11-19 — ADR-015 : Retrait de 4 PDF du corpus (fichiers erronés et PDF non exploitable)
 
 **Contexte** : L'examen des chunks rejetés à l'embedding a montré que trois PDF ne correspondaient pas à leur entrée du catalogue : le handle IRIS pointait vers un autre document. Un quatrième PDF ne contenait pas de texte extractible.
@@ -83,7 +102,7 @@ Règle : si la réponse à "pourquoi ce choix ?" n'est pas ici, c'est une dette 
 **Contexte** : Les embeddings OpenAI et Qdrant Cloud sont payants ou contingentés, alors que la phase de développement demande des réingestions fréquentes du corpus.
 
 **Décision** :
-- Le provider d'embedding est choisi par `EMBEDDING_PROVIDER` : `ollama` en développement (`nomic-embed-text`, 768 dimensions, local et gratuit), `openai` en production (`text-embedding-3-small`, 1 536 dimensions, conforme à ADR-006).
+- Le provider d'embedding est choisi par `EMBEDDING_PROVIDER` : `ollama` en développement (`nomic-embed-text`, 768 dimensions, local et gratuit), `voyage` en production (Voyage AI `voyage-4`, 1 024 dimensions, voir ADR-016 ; initialement `openai`, `text-embedding-3-small`).
 - Qdrant tourne en local via Docker Compose (`QDRANT_LOCAL_URL`, port 6333) ; Qdrant Cloud reste la cible de production (`QDRANT_URL`).
 - Les deux espaces vectoriels sont incompatibles : changer de provider impose de recréer la collection. `upsert.py` refuse d'écrire dans une collection de dimension différente.
 
@@ -162,7 +181,7 @@ Règle : si la réponse à "pourquoi ce choix ?" n'est pas ici, c'est une dette 
 
 **Décision** :
 - Le corpus documentaire est constitué exclusivement de documents officiels de l'Organisation Mondiale de la Santé (OMS/WHO Fact Sheets, WHO IRIS, WHO AFRO).
-- Pipeline d'ingestion hors ligne : extraction, nettoyage, découpage en chunks (500 à 800 tokens, overlap 50-100 tokens), génération de vecteurs via `text-embedding-3-small` (1 536 dimensions) et stockage dans Qdrant Cloud.
+- Pipeline d'ingestion hors ligne : extraction, nettoyage, découpage en chunks (500 à 800 tokens, overlap 50-100 tokens), génération de vecteurs via `text-embedding-3-small` (1 536 dimensions) et stockage dans Qdrant Cloud. Mise à jour du 2026-11-23 : embeddings de production assurés par Voyage AI `voyage-4` (1 024 dimensions), voir ADR-016.
 - Indexation avec métadonnées obligatoires : `source_url`, `document_title`, `publication_date`, `language`, `status=validated`, complétées par `chunk_index`, `content_hash`, `document_id`, `document_hash`, `embedding_model` et `corpus_version` (CDC §7.4, voir ADR-012). Seuls les chunks validés par le référent médical sont interrogés.
 - Règle anti-hallucination : Si aucun extrait pertinent n'atteint le seuil de similarité (`RAG_SCORE_THRESHOLD`), le LLM n'est pas sollicité pour inventer une réponse. Le système renvoie un message standard d'indisponibilité de source avec orientation de consultation.
 

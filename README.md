@@ -14,7 +14,7 @@ Assistant WhatsApp d'information et d'orientation sur le **diabète** et l'**hyp
 - **Stockage opérationnel & Logs** : MongoDB Atlas piloté par Beanie 2.x sur le client asynchrone PyMongo (index TTL sur les événements). Collections : `logs`, `inbound_messages`, `user_profiles`, `answer_traces`, `source_documents`, `ingestion_runs`, `health_facilities`, `emergency_contacts`.
 - **Cache & Déduplication** : Redis (TTL 7 jours sur les wamid).
 - **Base Vectorielle RAG** : collection `lafiya_corpus_who`.
-  - Production : Qdrant Cloud, embeddings OpenAI `text-embedding-3-small` (1 536 dimensions).
+  - Production : Qdrant Cloud, embeddings Voyage AI `voyage-4` (1 024 dimensions). Anthropic ne fournit pas d'embeddings. Voir ADR-016.
   - Développement : Qdrant local (Docker Compose), embeddings Ollama `nomic-embed-text` (768 dimensions). Voir ADR-011.
 
 ## Corpus Documentaire & Ingestion RAG

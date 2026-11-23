@@ -3,7 +3,7 @@
 Crée la collection si elle n'existe pas.
 Taille des vecteurs adaptée au provider actif :
     EMBEDDING_PROVIDER=ollama  → 768 dims (nomic-embed-text)
-    EMBEDDING_PROVIDER=openai  → 1536 dims (text-embedding-3-small)
+    EMBEDDING_PROVIDER=voyage  → 1024 dims (voyage-4)
 
 Upsert par lots de 100 points — idempotent grâce aux IDs uuid5.
 Conformité CDC §6.3 et §7.4, ADR-006 : collection unique lafiya_corpus_who,
@@ -11,7 +11,6 @@ métadonnées obligatoires, index de charge utile sur language et status.
 """
 
 import logging
-import os
 
 from qdrant_client import QdrantClient
 from qdrant_client.http.models import (
@@ -25,16 +24,13 @@ from qdrant_client.http.models import (
     VectorParams,
 )
 
+from app.core.config import get_settings
 from scripts.ingest.chunker import TextChunk
-from scripts.ingest.embedder import get_embedding_model, get_vector_size
+from scripts.ingest.embedder import get_embedding_model, get_embedding_provider, get_vector_size
 
 logger = logging.getLogger("lafiya.upsert")
 
 BATCH_SIZE = 100
-
-# Payload additionnel pour traçabilité
-EMBEDDING_PROVIDER = os.getenv("EMBEDDING_PROVIDER", "ollama")
-CORPUS_VERSION = os.getenv("CORPUS_VERSION", "v1")
 
 # Champs filtrés : language et status à la recherche (CDC §6.3),
 # document_id pour le remplacement des chunks d'un document (CDC §7.5)
@@ -88,7 +84,7 @@ def _ensure_collection(
             "Collection '%s' créée (%d dims, cosinus, provider=%s).",
             collection_name,
             vector_size,
-            EMBEDDING_PROVIDER,
+            get_embedding_provider(),
         )
 
     # Création idempotente des index de charge utile (filtres language / status)
@@ -123,6 +119,8 @@ def upsert_embeddings(
     """
     vector_size = get_vector_size()
     embedding_model = get_embedding_model()
+    embedding_provider = get_embedding_provider()
+    corpus_version = get_settings().CORPUS_VERSION
     client = _build_client(qdrant_url, qdrant_api_key)
     _ensure_collection(client, collection_name, vector_size)
 
@@ -168,7 +166,7 @@ def upsert_embeddings(
                     "document_id": chunk.document_id,
                     "document_hash": chunk.document_hash,
                     "embedding_model": embedding_model,
-                    "corpus_version": CORPUS_VERSION,
+                    "corpus_version": corpus_version,
                     # Métadonnées complémentaires
                     "source": chunk.source,
                     "topic": chunk.topic,
@@ -177,7 +175,7 @@ def upsert_embeddings(
                     "token_count": chunk.token_count,
                     "text": chunk.text,
                     "scraped_at": chunk.scraped_at,
-                    "embedding_provider": EMBEDDING_PROVIDER,
+                    "embedding_provider": embedding_provider,
                 },
             )
             for chunk, vector in batch

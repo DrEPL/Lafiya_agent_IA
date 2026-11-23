@@ -37,9 +37,19 @@ class Settings(BaseSettings):
     QDRANT_API_KEY: str
     QDRANT_COLLECTION: str = "lafiya_corpus_who"
 
-    # Embeddings & LLM (§4.1, §6.4)
-    OPENAI_API_KEY: str = Field(default="")
-    EMBEDDING_MODEL: str = "text-embedding-3-small"
+    # Qdrant local (Docker Compose) utilisé par l'ingestion en dev ; vide = QDRANT_URL
+    QDRANT_LOCAL_URL: str = ""
+
+    # Embeddings (ADR-011, ADR-016) : "ollama" en dev local, "voyage" en prod
+    EMBEDDING_PROVIDER: Literal["ollama", "voyage"] = "ollama"
+    OLLAMA_BASE_URL: str = "http://localhost:11434"
+    OLLAMA_EMBED_MODEL: str = "nomic-embed-text"
+    VOYAGE_API_KEY: str = Field(default="")
+    VOYAGE_EMBED_MODEL: str = "voyage-4"
+    EMBEDDING_BATCH_SIZE: int = 32  # à réduire si le quota Voyage est limité
+    CORPUS_VERSION: str = "v1"  # inscrite dans chaque point Qdrant (CDC §7.4)
+
+    # LLM (§4.1, §6.4)
     ANTHROPIC_API_KEY: str = Field(default="")
     LLM_MODEL: str = "claude-haiku-5-5"  # Haiku 5.5 (CDC §4.1, §6.4)
 

@@ -7,7 +7,7 @@ Exécution :
     1. Scraping des 11 sources web officielles (httpx + BeautifulSoup)
     2. Extraction du texte des PDF OMS du catalogue (pdfplumber → pypdf fallback)
     3. Découpage en chunks (512 tokens, overlap 64, préservation paragraphes)
-    4. Embedding (Ollama nomic-embed-text en dev / OpenAI text-embedding-3-small en prod)
+    4. Embedding (Ollama nomic-embed-text en dev / Voyage AI voyage-4 en prod, ADR-016)
     5. Indexation dans Qdrant (local Docker en dev / Qdrant Cloud en prod)
     6. Traçabilité MongoDB : source_documents, ingestion_runs, logs (ADR-013)
 
@@ -32,7 +32,6 @@ import argparse
 import dataclasses
 import json
 import logging
-import os
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -42,6 +41,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from app.core.config import get_settings  # noqa: E402
 from scripts.ingest.chunker import (  # noqa: E402
     KnownDocument,
     TextChunk,
@@ -174,12 +174,12 @@ def main() -> None:
     args = parse_args()
     started_at = datetime.now(UTC)
 
-    # Lecture de la configuration depuis les variables d'environnement
-    openai_api_key = os.getenv("OPENAI_API_KEY", "")
-    embedding_provider = os.getenv("EMBEDDING_PROVIDER", "ollama")
-    qdrant_url = os.getenv("QDRANT_LOCAL_URL", os.getenv("QDRANT_URL", "http://localhost:6333"))
-    qdrant_api_key = os.getenv("QDRANT_API_KEY", "")
-    qdrant_collection = os.getenv("QDRANT_COLLECTION", "lafiya_corpus_who")
+    # Configuration lue dans .env via pydantic-settings (comme l'application)
+    settings = get_settings()
+    embedding_provider = settings.EMBEDDING_PROVIDER
+    qdrant_url = settings.QDRANT_LOCAL_URL or settings.QDRANT_URL
+    qdrant_api_key = settings.QDRANT_API_KEY
+    qdrant_collection = settings.QDRANT_COLLECTION
 
     logger.info("=== Démarrage du pipeline d'ingestion RAG Lafiya ===")
     logger.info("Provider embedding : %s", embedding_provider)
@@ -272,7 +272,7 @@ def main() -> None:
 
         # ------------------------------------------------------------ Étape 3 : Embedding
         logger.info("\n--- Étape 3 : Embedding ---")
-        embedded = embed_chunks(all_chunks, api_key=openai_api_key)
+        embedded = embed_chunks(all_chunks)
         logger.info("Vecteurs générés : %d/%d", len(embedded), len(all_chunks))
 
         if not embedded:

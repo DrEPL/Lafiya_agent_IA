@@ -1,101 +1,146 @@
-"""Génération des embeddings via Ollama (dev local) ou OpenAI (prod).
+"""Génération des embeddings via Ollama (dev local) ou Voyage AI (prod).
 
-Le provider actif est contrôlé par la variable d'environnement :
-    EMBEDDING_PROVIDER=ollama   → nomic-embed-text (768 dims) — GRATUIT, local
-    EMBEDDING_PROVIDER=openai   → text-embedding-3-small (1536 dims) — PAYANT, prod
+Le provider actif est fixé par EMBEDDING_PROVIDER (fichier .env, ADR-016) :
+    ollama → nomic-embed-text (768 dims), local et gratuit
+    voyage → voyage-4 (1024 dims), API Voyage AI, multilingue
 
-Traitement par lots (batch) avec retry automatique sur erreurs transitoires.
-Conformité CDC §6.4 : embeddings déterministes, sources officielles uniquement.
+Anthropic ne propose pas de modèle d'embeddings ; Voyage AI est le fournisseur
+qu'il recommande. Les vecteurs de deux providers ne sont pas comparables :
+changer de provider impose de recréer la collection Qdrant.
+
+Traitement par lots avec retry sur erreurs transitoires et repli chunk par
+chunk sur erreur de contenu (ADR-014).
 """
 
 import logging
-import os
 import time
 
+import httpx
+
+from app.core.config import get_settings
 from scripts.ingest.chunker import TextChunk
 
 logger = logging.getLogger("lafiya.embedder")
 
-# --- Configuration provider ---
-EMBEDDING_PROVIDER = os.getenv("EMBEDDING_PROVIDER", "ollama")
-
-# Ollama (dev local)
-OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
-OLLAMA_EMBED_MODEL = os.getenv("OLLAMA_EMBED_MODEL", "nomic-embed-text")
 OLLAMA_VECTOR_SIZE = 768
 
-# OpenAI (prod)
-OPENAI_EMBED_MODEL = os.getenv("EMBEDDING_MODEL", "text-embedding-3-small")
-OPENAI_VECTOR_SIZE = 1536  # CDC §6.3, ADR-006
+VOYAGE_API_URL = "https://api.voyageai.com/v1/embeddings"
+VOYAGE_VECTOR_SIZE = 1024  # dimension par défaut de la série voyage-4
+VOYAGE_TIMEOUT_SECONDS = 60.0
+DEFAULT_RETRY_AFTER_SECONDS = 60.0
 
-BATCH_SIZE = 32  # Taille de lot (conservatif pour Ollama)
 MAX_RETRIES = 5
 INITIAL_BACKOFF = 2.0  # secondes
 
 
+class EmbeddingAuthError(Exception):
+    """Clé API absente ou refusée : inutile de poursuivre."""
+
+
+class EmbeddingInputError(Exception):
+    """Erreur liée au contenu d'un texte : réessayer le lot entier ne sert à rien."""
+
+
+class EmbeddingRateLimitError(Exception):
+    """Quota de requêtes ou de tokens dépassé (HTTP 429)."""
+
+    def __init__(self, message: str, retry_after: float) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+def get_embedding_provider() -> str:
+    """Retourne le provider actif ("ollama" ou "voyage")."""
+    return get_settings().EMBEDDING_PROVIDER
+
+
 def get_vector_size() -> int:
     """Retourne la taille du vecteur selon le provider actif."""
-    return OLLAMA_VECTOR_SIZE if EMBEDDING_PROVIDER == "ollama" else OPENAI_VECTOR_SIZE
+    return OLLAMA_VECTOR_SIZE if get_embedding_provider() == "ollama" else VOYAGE_VECTOR_SIZE
 
 
 def get_embedding_model() -> str:
     """Retourne le nom du modèle d'embedding actif (métadonnée Qdrant, CDC §7.4)."""
-    return OLLAMA_EMBED_MODEL if EMBEDDING_PROVIDER == "ollama" else OPENAI_EMBED_MODEL
+    settings = get_settings()
+    if settings.EMBEDDING_PROVIDER == "ollama":
+        return settings.OLLAMA_EMBED_MODEL
+    return settings.VOYAGE_EMBED_MODEL
 
 
 # ------------------------------------------------------------------ Ollama
 
 
 def _embed_ollama(texts: list[str]) -> list[list[float]]:
-    """Embedding via Ollama (HTTP local — aucun coût)."""
-    import ollama  # import local pour éviter l'import si provider = openai
+    """Embedding via Ollama (HTTP local, aucun coût)."""
+    import ollama  # import local : inutile si provider = voyage
 
-    client = ollama.Client(host=OLLAMA_BASE_URL)
+    settings = get_settings()
+    client = ollama.Client(host=settings.OLLAMA_BASE_URL)
     vectors: list[list[float]] = []
     for text in texts:
-        resp = client.embeddings(model=OLLAMA_EMBED_MODEL, prompt=text)
+        resp = client.embeddings(model=settings.OLLAMA_EMBED_MODEL, prompt=text)
         vectors.append(resp["embedding"])
     return vectors
 
 
-# ------------------------------------------------------------------ OpenAI
+# ------------------------------------------------------------------ Voyage AI
 
 
-def _embed_openai(texts: list[str], api_key: str) -> list[list[float]]:
-    """Embedding via OpenAI text-embedding-3-small (prod)."""
-    from openai import OpenAI  # import local pour éviter l'import si provider = ollama
+def _embed_voyage(texts: list[str], input_type: str = "document") -> list[list[float]]:
+    """Embedding via l'API REST Voyage AI.
 
-    client = OpenAI(api_key=api_key)
-    response = client.embeddings.create(
-        model=OPENAI_EMBED_MODEL,
-        input=texts,
-        dimensions=OPENAI_VECTOR_SIZE,
+    input_type vaut "document" à l'ingestion et devra valoir "query" pour
+    vectoriser les questions des utilisateurs (préfixe d'instruction Voyage).
+    """
+    settings = get_settings()
+    response = httpx.post(
+        VOYAGE_API_URL,
+        headers={"Authorization": f"Bearer {settings.VOYAGE_API_KEY}"},
+        json={
+            "model": settings.VOYAGE_EMBED_MODEL,
+            "input": texts,
+            "input_type": input_type,
+            "output_dimension": VOYAGE_VECTOR_SIZE,
+            "truncation": False,  # un texte trop long doit échouer, pas être tronqué
+        },
+        timeout=VOYAGE_TIMEOUT_SECONDS,
     )
-    return [obj.embedding for obj in response.data]
+    if response.status_code in (401, 403):
+        raise EmbeddingAuthError(f"Voyage AI a refusé la clé (HTTP {response.status_code})")
+    if response.status_code == 429:
+        retry_after = response.headers.get("Retry-After", "")
+        delay = float(retry_after) if retry_after.isdigit() else DEFAULT_RETRY_AFTER_SECONDS
+        raise EmbeddingRateLimitError("Quota Voyage AI dépassé (HTTP 429)", delay)
+    if response.status_code in (400, 413, 422):
+        raise EmbeddingInputError(f"HTTP {response.status_code} : {response.text[:200]}")
+    response.raise_for_status()
+
+    data = sorted(response.json()["data"], key=lambda item: item["index"])
+    return [item["embedding"] for item in data]
 
 
 # ------------------------------------------------------------------ Repli
 
 
+def _embed(texts: list[str]) -> list[list[float]]:
+    if get_embedding_provider() == "ollama":
+        return _embed_ollama(texts)
+    return _embed_voyage(texts)
+
+
 def _is_input_error(exc: Exception) -> bool:
     """Erreur liée au contenu d'un texte : réessayer le lot entier ne sert à rien."""
-    return "exceeds the context length" in str(exc)
+    return isinstance(exc, EmbeddingInputError) or "exceeds the context length" in str(exc)
 
 
-def _embed_one_by_one(
-    batch: list[TextChunk],
-    provider: str,
-    api_key: str,
-) -> list[tuple[TextChunk, list[float]]]:
+def _embed_one_by_one(batch: list[TextChunk]) -> list[tuple[TextChunk, list[float]]]:
     """Vectorise un lot chunk par chunk pour n'écarter que les chunks fautifs."""
     results: list[tuple[TextChunk, list[float]]] = []
     for chunk in batch:
         try:
-            if provider == "ollama":
-                vector = _embed_ollama([chunk.text])[0]
-            else:
-                vector = _embed_openai([chunk.text], api_key)[0]
-            results.append((chunk, vector))
+            results.append((chunk, _embed([chunk.text])[0]))
+        except EmbeddingAuthError:
+            raise
         except Exception as exc:
             logger.error(
                 "  Chunk écarté (%s #%d, %d caractères) : %s",
@@ -110,85 +155,78 @@ def _embed_one_by_one(
 # ------------------------------------------------------------------ Public API
 
 
-def embed_chunks(
-    chunks: list[TextChunk],
-    api_key: str = "",
-) -> list[tuple[TextChunk, list[float]]]:
+def embed_chunks(chunks: list[TextChunk]) -> list[tuple[TextChunk, list[float]]]:
     """Génère les embeddings pour une liste de chunks.
 
     Args:
-        chunks:  Chunks à embedder (sortie de chunker.py).
-        api_key: Clé OpenAI (ignorée si EMBEDDING_PROVIDER=ollama).
+        chunks: Chunks à embedder (sortie de chunker.py).
 
     Returns:
         Liste de tuples (chunk, vecteur). Les chunks en erreur sont ignorés.
     """
-    provider = EMBEDDING_PROVIDER
-    logger.info(
-        "Provider embedding : %s — modèle : %s",
-        provider,
-        OLLAMA_EMBED_MODEL if provider == "ollama" else OPENAI_EMBED_MODEL,
-    )
+    settings = get_settings()
+    provider = settings.EMBEDDING_PROVIDER
+    batch_size = settings.EMBEDDING_BATCH_SIZE
+    logger.info("Provider embedding : %s — modèle : %s", provider, get_embedding_model())
 
-    if provider == "openai" and not api_key:
-        logger.error(
-            "OPENAI_API_KEY manquant — passez EMBEDDING_PROVIDER=ollama pour le dev local."
-        )
+    if provider == "voyage" and not settings.VOYAGE_API_KEY:
+        logger.error("VOYAGE_API_KEY manquant dans .env (ou EMBEDDING_PROVIDER=ollama en dev).")
         return []
 
     results: list[tuple[TextChunk, list[float]]] = []
-    total_batches = (len(chunks) + BATCH_SIZE - 1) // BATCH_SIZE
+    total_batches = (len(chunks) + batch_size - 1) // batch_size
 
-    for batch_idx in range(0, len(chunks), BATCH_SIZE):
-        batch = chunks[batch_idx : batch_idx + BATCH_SIZE]
-        batch_num = batch_idx // BATCH_SIZE + 1
-        logger.info("Embedding batch %d/%d (%d chunks)...", batch_num, total_batches, len(batch))
+    try:
+        for batch_idx in range(0, len(chunks), batch_size):
+            batch = chunks[batch_idx : batch_idx + batch_size]
+            batch_num = batch_idx // batch_size + 1
+            logger.info(
+                "Embedding batch %d/%d (%d chunks)...", batch_num, total_batches, len(batch)
+            )
 
-        texts = [c.text for c in batch]
-        backoff = INITIAL_BACKOFF
+            texts = [c.text for c in batch]
+            backoff = INITIAL_BACKOFF
 
-        for attempt in range(1, MAX_RETRIES + 1):
-            try:
-                if provider == "ollama":
-                    vectors = _embed_ollama(texts)
-                else:
-                    vectors = _embed_openai(texts, api_key)
-
-                for chunk, vector in zip(batch, vectors, strict=True):
-                    results.append((chunk, vector))
-                logger.info("  Batch %d OK — %d vecteurs", batch_num, len(batch))
-                break
-
-            except Exception as exc:
-                # Détection erreur définitive OpenAI (401)
-                exc_str = str(exc)
-                if "AuthenticationError" in type(exc).__name__ or "401" in exc_str:
-                    logger.error("  Clé API invalide (401) — vérifiez OPENAI_API_KEY dans .env")
-                    return results
-
-                if _is_input_error(exc) or attempt == MAX_RETRIES:
-                    # Repli : un chunk fautif ne doit pas faire perdre tout le lot
-                    logger.warning(
-                        "  Batch %d en échec (%s) — repli chunk par chunk",
-                        batch_num,
-                        exc,
-                    )
-                    recovered = _embed_one_by_one(batch, provider, api_key)
-                    results.extend(recovered)
-                    logger.info(
-                        "  Batch %d : %d/%d chunks récupérés", batch_num, len(recovered), len(batch)
-                    )
+            for attempt in range(1, MAX_RETRIES + 1):
+                try:
+                    vectors = _embed(texts)
+                    for chunk, vector in zip(batch, vectors, strict=True):
+                        results.append((chunk, vector))
+                    logger.info("  Batch %d OK — %d vecteurs", batch_num, len(batch))
                     break
 
-                logger.warning(
-                    "  Erreur (%s) — attente %.1fs (tentative %d/%d)",
-                    exc,
-                    backoff,
-                    attempt,
-                    MAX_RETRIES,
-                )
-                time.sleep(backoff)
-                backoff = min(backoff * 2, 60.0)
+                except EmbeddingAuthError:
+                    raise
+
+                except Exception as exc:
+                    if _is_input_error(exc) or attempt == MAX_RETRIES:
+                        # Repli : un chunk fautif ne doit pas faire perdre tout le lot
+                        logger.warning(
+                            "  Batch %d en échec (%s) — repli chunk par chunk", batch_num, exc
+                        )
+                        recovered = _embed_one_by_one(batch)
+                        results.extend(recovered)
+                        logger.info(
+                            "  Batch %d : %d/%d chunks récupérés",
+                            batch_num,
+                            len(recovered),
+                            len(batch),
+                        )
+                        break
+
+                    delay = exc.retry_after if isinstance(exc, EmbeddingRateLimitError) else backoff
+                    logger.warning(
+                        "  Erreur (%s) — attente %.1fs (tentative %d/%d)",
+                        exc,
+                        delay,
+                        attempt,
+                        MAX_RETRIES,
+                    )
+                    time.sleep(delay)
+                    backoff = min(backoff * 2, 60.0)
+
+    except EmbeddingAuthError as exc:
+        logger.error("  %s — vérifiez VOYAGE_API_KEY dans .env", exc)
 
     logger.info("Embedding terminé : %d/%d chunks vectorisés", len(results), len(chunks))
     return results
