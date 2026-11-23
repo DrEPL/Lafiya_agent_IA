@@ -1,7 +1,8 @@
 """Catalogue complet des sources de données de Lafiya (Pages Web et Guides PDF).
 
 Sources cibles : CDC §7.2 (OMS, WHO IRIS, OMS AFRO). Les 4 fiches IDF ont été
-ajoutées par ADR-010 et ne figurent pas dans la liste du CDC.
+ajoutées par ADR-010 et ne figurent pas dans la liste du CDC ; leur maintien
+est acté par ADR-017.
 Contient 11 pages web officielles et 26 guides cliniques complets en PDF
 (4 PDF retirés le 2026-11-19, voir ADR-015).
 

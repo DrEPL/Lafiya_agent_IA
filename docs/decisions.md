@@ -5,6 +5,32 @@ Règle : si la réponse à "pourquoi ce choix ?" n'est pas ici, c'est une dette 
 
 ---
 
+## 2026-11-23 — ADR-018 : Retrait des dépendances inutilisées et version de Qdrant fixée
+
+**Contexte** : Depuis ADR-016 et le passage à PyMongo asynchrone, `openai`, `langchain-openai` et `motor` ne sont plus importés nulle part. Par ailleurs, l'image `qdrant/qdrant:latest` du Docker Compose était restée en 1.17, alors que `qdrant-client` est en 1.20 : le client émet un avertissement à chaque connexion (il exige le même majeur et au plus une version mineure d'écart). Le healthcheck appelait `curl`, absent de l'image Qdrant : le conteneur était toujours marqué `unhealthy`.
+
+**Décision** :
+- `motor`, `langchain-openai` (dépendances principales) et `openai` (extra `scraper`) sont retirés de `pyproject.toml` et de l'environnement.
+- `uv.lock` est régénéré. Le fichier commité était obsolète : 63 paquets seulement, sans `beanie`, `pymongo`, `qdrant-client` ni `langgraph`. Il en compte désormais 132.
+- Image Qdrant fixée à `qdrant/qdrant:v1.20.2`, au lieu de `latest`, pour qu'une mise à jour ne casse pas l'environnement sans prévenir. Montée de version faite une version mineure à la fois (1.17.0, 1.18.3, 1.19.2, 1.20.2), en vérifiant à chaque étape la collection `lafiya_corpus_who` (statut `green`, 3 616 points).
+- Healthcheck remplacé par un test du port 6333 via `bash`, présent dans l'image.
+
+**Décideurs** : DrEPL (développeur) (2026-11-23).
+
+---
+
+## 2026-11-23 — ADR-017 : Maintien des fiches IDF dans le corpus, hors liste du CDC
+
+**Contexte** : Le CDC §7.2 [DÉCIDÉ] limite les sources cibles aux fiches de l'OMS, à WHO IRIS et à l'OMS Afrique. ADR-010 a ajouté 4 fiches de la Fédération internationale du diabète (IDF), en anglais, sans que cet écart soit tranché.
+
+**Décision** : Les 4 fiches IDF sont conservées dans le corpus. Elles ont été validées par le référent médical le 2026-11-23, avec les 33 autres documents.
+
+**Écart au CDC** : §7.2, accepté.
+
+**Décideurs** : DrEPL (développeur) (2026-11-23).
+
+---
+
 ## 2026-11-23 — ADR-016 : Voyage AI remplace OpenAI pour les embeddings de production
 
 **Contexte** : L'achat de crédits OpenAI n'aboutit pas, alors que le CDC (§4.1, §6.3) et ADR-006 prévoient `text-embedding-3-small`. Une clé Anthropic est disponible, mais Anthropic ne propose aucun modèle d'embeddings ; il recommande Voyage AI. Le LLM reste Anthropic Haiku 5.5 (ADR-005), sans changement.

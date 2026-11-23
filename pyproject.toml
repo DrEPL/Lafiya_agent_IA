@@ -10,14 +10,12 @@ dependencies = [
     "pydantic>=2.10.0",
     "pydantic-settings>=2.6.0",
     "beanie>=2.0.0",
-    "motor>=3.6.0",
     "taskiq>=0.11.0",
     "taskiq-redis>=1.0.0",
     "redis>=5.2.0",
     "qdrant-client>=1.12.0",
     "langgraph>=0.2.0",
     "langchain-anthropic>=0.3.0",
-    "langchain-openai>=0.2.0",
     "httpx>=0.28.0",
 ]
 
@@ -32,7 +30,6 @@ scraper = [
     "beautifulsoup4>=4.12.0",
     "lxml>=5.3.0",
     "tiktoken>=0.8.0",
-    "openai>=1.57.0",
     "pypdf>=5.1.0",
     "pdfplumber>=0.11.0",
     "ollama>=0.4.0",

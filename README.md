@@ -15,10 +15,10 @@ Assistant WhatsApp d'information et d'orientation sur le **diabète** et l'**hyp
 - **Cache & Déduplication** : Redis (TTL 7 jours sur les wamid).
 - **Base Vectorielle RAG** : collection `lafiya_corpus_who`.
   - Production : Qdrant Cloud, embeddings Voyage AI `voyage-4` (1 024 dimensions). Anthropic ne fournit pas d'embeddings. Voir ADR-016.
-  - Développement : Qdrant local (Docker Compose), embeddings Ollama `nomic-embed-text` (768 dimensions). Voir ADR-011.
+  - Développement : Qdrant local (Docker Compose, image `qdrant/qdrant:v1.20.2` alignée sur `qdrant-client`, voir ADR-018), embeddings Ollama `nomic-embed-text` (768 dimensions) ou Voyage AI. Voir ADR-011.
 
 ## Corpus Documentaire & Ingestion RAG
-- **11 fiches Web officielles** (OMS, OMS AFRO, IDF) converties en Markdown individuel dans [`data/sources_markdown/`](data/sources_markdown/).
+- **11 fiches Web officielles** (OMS, OMS AFRO, IDF) converties en Markdown individuel dans [`data/sources_markdown/`](data/sources_markdown/). Les 4 fiches IDF sont hors de la liste du CDC §7.2 ; leur maintien est acté par ADR-017.
 - **26 guides cliniques complets en PDF** issus de l'OMS et d'OMS AFRO dans [`data/pdf/`](data/pdf/) (modules HEARTS, WHO PEN, lignes directrices hypertension, diabète, nutrition, sel, activité physique, obésité).
 - Collecte intégrale du corpus (scraping des pages Web et téléchargement des PDF) :
   ```powershell
@@ -31,7 +31,7 @@ Assistant WhatsApp d'information et d'orientation sur le **diabète** et l'**hyp
   Options : `--web-only`, `--pdf-only`, `--skip-scrape`, `--skip-extract`, `--dry-run`. Chaque exécution remplace les anciens chunks des documents traités (ADR-014).
 - Traçabilité dans MongoDB (ADR-013) : rapport d'exécution dans `ingestion_runs`, un document par source dans `source_documents`, événements `document_ingested` / `document_failed` dans `logs`. MongoDB doit être joignable, sauf en `--dry-run`.
 - `scraped_docs.json` et `extracted_docs.json` sont des caches du texte extrait, utilisés par les options `--skip-*`. Ce ne sont pas des journaux.
-- Validation médicale : le statut de chaque document est stocké dans `source_documents` (`pending` à la création ou quand le contenu change, `validated` ou `rejected` par le référent médical). Seuls les chunks `validated` sont destinés à être interrogés. Un changement de statut n'atteint Qdrant qu'à l'ingestion suivante (ADR-006, ADR-013).
+- Validation médicale : le statut de chaque document est stocké dans `source_documents` (`pending` à la création ou quand le contenu change, `validated` ou `rejected` par le référent médical). Seuls les chunks `validated` sont destinés à être interrogés. Un changement de statut n'atteint Qdrant qu'à l'ingestion suivante (ADR-006, ADR-013). État au 2026-11-23 : 37 documents `validated` par le référent médical, 3 `rejected` (ADR-015).
 
 ## Documentation
 - [Journal des Décisions d'Architecture (ADR)](docs/decisions.md)
