@@ -31,6 +31,9 @@ DEFAULT_RETRY_AFTER_SECONDS = 60.0
 
 MAX_RETRIES = 5
 INITIAL_BACKOFF = 2.0  # secondes
+# Attentes successives tolérées sur un quota dépassé (429) avant d'arrêter
+# l'embedding : un chunk n'est jamais écarté pour une raison de quota.
+MAX_RATE_LIMIT_WAITS = 30
 
 
 class EmbeddingAuthError(Exception):
@@ -47,6 +50,10 @@ class EmbeddingRateLimitError(Exception):
     def __init__(self, message: str, retry_after: float) -> None:
         super().__init__(message)
         self.retry_after = retry_after
+
+
+class EmbeddingQuotaExhaustedError(Exception):
+    """Quota toujours dépassé après MAX_RATE_LIMIT_WAITS attentes : arrêt de l'embedding."""
 
 
 def get_embedding_provider() -> str:
@@ -128,6 +135,29 @@ def _embed(texts: list[str]) -> list[list[float]]:
     return _embed_voyage(texts)
 
 
+def _embed_with_quota(texts: list[str]) -> list[list[float]]:
+    """Appelle le provider en attendant la fin du quota (429) autant que nécessaire.
+
+    Les erreurs de quota ne consomment pas les tentatives normales et ne
+    déclenchent jamais le repli : elles ne disent rien du contenu des textes.
+    """
+    for wait in range(1, MAX_RATE_LIMIT_WAITS + 1):
+        try:
+            return _embed(texts)
+        except EmbeddingRateLimitError as exc:
+            logger.warning(
+                "  Quota dépassé (429) — attente %.0fs (%d/%d)",
+                exc.retry_after,
+                wait,
+                MAX_RATE_LIMIT_WAITS,
+            )
+            time.sleep(exc.retry_after)
+    raise EmbeddingQuotaExhaustedError(
+        f"Quota toujours dépassé après {MAX_RATE_LIMIT_WAITS} attentes : "
+        "réduisez EMBEDDING_BATCH_SIZE ou vérifiez le niveau du compte Voyage"
+    )
+
+
 def _is_input_error(exc: Exception) -> bool:
     """Erreur liée au contenu d'un texte : réessayer le lot entier ne sert à rien."""
     return isinstance(exc, EmbeddingInputError) or "exceeds the context length" in str(exc)
@@ -138,8 +168,8 @@ def _embed_one_by_one(batch: list[TextChunk]) -> list[tuple[TextChunk, list[floa
     results: list[tuple[TextChunk, list[float]]] = []
     for chunk in batch:
         try:
-            results.append((chunk, _embed([chunk.text])[0]))
-        except EmbeddingAuthError:
+            results.append((chunk, _embed_with_quota([chunk.text])[0]))
+        except (EmbeddingAuthError, EmbeddingQuotaExhaustedError):
             raise
         except Exception as exc:
             logger.error(
@@ -189,13 +219,13 @@ def embed_chunks(chunks: list[TextChunk]) -> list[tuple[TextChunk, list[float]]]
 
             for attempt in range(1, MAX_RETRIES + 1):
                 try:
-                    vectors = _embed(texts)
+                    vectors = _embed_with_quota(texts)
                     for chunk, vector in zip(batch, vectors, strict=True):
                         results.append((chunk, vector))
                     logger.info("  Batch %d OK — %d vecteurs", batch_num, len(batch))
                     break
 
-                except EmbeddingAuthError:
+                except (EmbeddingAuthError, EmbeddingQuotaExhaustedError):
                     raise
 
                 except Exception as exc:
@@ -214,19 +244,20 @@ def embed_chunks(chunks: list[TextChunk]) -> list[tuple[TextChunk, list[float]]]
                         )
                         break
 
-                    delay = exc.retry_after if isinstance(exc, EmbeddingRateLimitError) else backoff
                     logger.warning(
                         "  Erreur (%s) — attente %.1fs (tentative %d/%d)",
                         exc,
-                        delay,
+                        backoff,
                         attempt,
                         MAX_RETRIES,
                     )
-                    time.sleep(delay)
+                    time.sleep(backoff)
                     backoff = min(backoff * 2, 60.0)
 
     except EmbeddingAuthError as exc:
         logger.error("  %s — vérifiez VOYAGE_API_KEY dans .env", exc)
+    except EmbeddingQuotaExhaustedError as exc:
+        logger.error("  Embedding interrompu : %s", exc)
 
     logger.info("Embedding terminé : %d/%d chunks vectorisés", len(results), len(chunks))
     return results
