@@ -31,6 +31,12 @@ class Settings(BaseSettings):
     # File de tâches & Déduplication Redis (§4.1, §5.3)
     REDIS_URL: str = "redis://localhost:6379/0"
     DEDUP_TTL_SECONDS: int = 604800  # 7 jours minimum (fenêtre Meta)
+    # Texte et numéro du message, déposés dans Redis pour le worker (ADR-019)
+    PAYLOAD_TTL_SECONDS: int = 86400  # 24 heures
+    TASKIQ_QUEUE_NAME: str = "lafiya:messages"
+
+    # Webhook : âge maximal d'un événement avant rejet anti-rejeu (§5.7, ADR-019)
+    WEBHOOK_MAX_AGE_SECONDS: int = 604800  # 7 jours, fenêtre de renvoi de Meta
 
     # Base vectorielle Qdrant Cloud (§4.1, §6.3, §7.4)
     QDRANT_URL: str

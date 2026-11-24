@@ -5,6 +5,29 @@ Règle : si la réponse à "pourquoi ce choix ?" n'est pas ici, c'est une dette 
 
 ---
 
+## 2026-11-24 — ADR-019 : Webhook WhatsApp, contenu des messages dans Redis et journalisation bufferisée
+
+**Contexte** : Le CDC §5.2 [DÉCIDÉ] écrit `process_message_task.kiq(message_id, from_number, text)`, puis exige que les arguments de la tâche ne contiennent ni le texte ni le numéro en clair : le worker doit les relire depuis une « source sécurisée ». Le §8 exclut le texte des collections MongoDB tant que Q4 n'est pas tranchée. Le worker a pourtant besoin du texte pour répondre et du numéro pour envoyer. Le §5.7 [PROPOSÉ] demande en outre d'ignorer les événements trop anciens, sans fixer de seuil, alors que Meta renvoie les webhooks en échec pendant 7 jours au plus.
+
+**Décision** :
+- Contenu des messages : le webhook dépose le numéro, le texte, l'identifiant de réponse interactive et l'horodatage sous `payload:{wamid}` dans Redis, avec un TTL de 24 heures (`PAYLOAD_TTL_SECONDS`). La tâche reçoit seulement `wamid`, `user_hash` et `message_type`. Le worker relira ce contenu et le supprimera après l'envoi. Redis n'est pas exposé (§10.2) ; rien n'est écrit dans MongoDB ni dans les logs.
+- Anti-rejeu : un événement plus ancien que 7 jours (`WEBHOOK_MAX_AGE_SECONDS`) est ignoré et journalisé `stale_event_ignored`. Le seuil égale la fenêtre de renvoi de Meta et le TTL de déduplication : aucun renvoi légitime n'est perdu.
+- Signature : sans `WHATSAPP_APP_SECRET`, toutes les requêtes `POST /webhook` sont refusées (403).
+- Déduplication (ADR-003) : `dedup:{wamid}` posé à `processing` en `SET NX EX` ; la fonction de passage à `done` (conservation du TTL) est prête pour le worker. En cas d'échec de dépôt ou de mise en file, les deux clés sont supprimées et la réponse est 500.
+- Broker Taskiq : `RedisStreamBroker` (taskiq-redis), qui gère l'accusé de réception demandé au §5.4. Une tâche non acquittée est reprise après 10 minutes (`idle_timeout`). Les retries du §5.5 seront configurés avec le worker.
+- Journalisation (ADR-008, §9.4, §9.5) : buffer en mémoire par processus, vidé par `insert_many` toutes les `LOG_BUFFER_SIZE` entrées ou `LOG_FLUSH_INTERVAL` secondes, et à l'arrêt. En cas d'échec d'écriture, les événements sont gardés pour le vidage suivant, dans la limite de 5 000. Les erreurs sont aussi écrites sur la sortie standard. Middleware ASGI pur qui émet `http_request` (méthode, chemin, code, durée, `message_id`).
+- `webhook_received` et `signature_verified` précèdent la lecture du payload. Ils sont émis une fois par message, avec son wamid et leur heure réelle, pour que chaque timeline soit complète (§9.6).
+- Les sondes `/health` et `/ready` sont journalisées au niveau DEBUG, filtré par défaut : appelées en boucle par la surveillance, elles rempliraient le cluster gratuit (§8.3).
+- Événements ajoutés à la liste du §9.6 : `webhook_verified`, `webhook_verification_failed`, `webhook_invalid_json`, `stale_event_ignored`, `message_queue_failed`, `whatsapp_status`, `whatsapp_status_failed`, `reaction_received`, `http_request`.
+- `inbound_messages` (état, tentatives) sera alimenté par le worker, pour ne pas ajouter d'écriture MongoDB bloquante dans le webhook.
+- Initialisation de Beanie déplacée dans `app/core/database.py`, partagée par le web et le worker.
+
+**Écart au CDC** : §5.2, forme `kiq(message_id, from_number, text)` non suivie, conformément à la phrase suivante du même paragraphe et au §10.4.
+
+**Décideurs** : DrEPL (développeur) (2026-11-24).
+
+---
+
 ## 2026-11-23 — ADR-018 : Retrait des dépendances inutilisées et version de Qdrant fixée
 
 **Contexte** : Depuis ADR-016 et le passage à PyMongo asynchrone, `openai`, `langchain-openai` et `motor` ne sont plus importés nulle part. Par ailleurs, l'image `qdrant/qdrant:latest` du Docker Compose était restée en 1.17, alors que `qdrant-client` est en 1.20 : le client émet un avertissement à chaque connexion (il exige le même majeur et au plus une version mineure d'écart). Le healthcheck appelait `curl`, absent de l'image Qdrant : le conteneur était toujours marqué `unhealthy`.

@@ -1,31 +1,28 @@
-"""Point d'entrée principal de l'application FastAPI Lafiya.
+"""Point d'entrée principal de l'application FastAPI Lafiya (processus Web).
 
 Gère le cycle de vie applicatif (lifespan) :
 - Initialisation de la connexion MongoDB et de l'ODM Beanie.
-- Enregistrement des routes API (health, webhook).
-- Fermeture propre des connexions à l'arrêt.
+- Client Redis partagé (déduplication, contenu des messages) et démarrage
+  du broker Taskiq côté client (mise en file).
+- Buffer de logs MongoDB (CDC §9.4) et middleware de requêtes (§9.5).
+- Fermeture propre des connexions à l'arrêt, logs restants écrits.
 """
 
 import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
-from beanie import init_beanie
 from fastapi import FastAPI
-from pymongo import AsyncMongoClient
 
 from app.api.health import router as health_router
+from app.api.webhook import router as webhook_router
 from app.core.config import get_settings
-from app.models.schemas import (
-    AnswerTrace,
-    EmergencyContact,
-    HealthFacility,
-    InboundMessage,
-    IngestionRun,
-    LogEntry,
-    SourceDocument,
-    UserProfile,
-)
+from app.core.database import init_database
+from app.core.logging import event_logger
+from app.core.middleware import RequestLoggingMiddleware
+from app.core.redis import create_redis_client
+from app.models.schemas import LogSource
+from app.tasks.broker import broker
 
 logger = logging.getLogger("lafiya.main")
 
@@ -36,26 +33,22 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     settings = get_settings()
     logger.info("Démarrage de Lafiya Web API (env: %s)...", settings.ENVIRONMENT)
 
-    # Initialisation MongoDB + Beanie 2.x (client asynchrone PyMongo, CDC §8.1)
-    mongo_client: AsyncMongoClient = AsyncMongoClient(settings.MONGODB_URI)
-    await init_beanie(
-        database=mongo_client[settings.MONGODB_DB],
-        document_models=[
-            LogEntry,
-            InboundMessage,
-            UserProfile,
-            HealthFacility,
-            EmergencyContact,
-            AnswerTrace,
-            SourceDocument,
-            IngestionRun,
-        ],
-    )
-    logger.info("MongoDB & ODM Beanie initialisés avec succès.")
+    # MongoDB + Beanie 2.x (client asynchrone PyMongo, CDC §8.1)
+    mongo_client = await init_database(settings)
+    event_logger.start(LogSource.WEBHOOK)
+
+    app.state.redis = create_redis_client(settings.REDIS_URL)
+    if not broker.is_worker_process:
+        await broker.startup()
+    logger.info("MongoDB, Redis et broker Taskiq initialisés.")
 
     yield
 
     # Arrêt propre
+    if not broker.is_worker_process:
+        await broker.shutdown()
+    await app.state.redis.aclose()
+    await event_logger.stop()
     await mongo_client.close()
     logger.info("Arrêt de Lafiya Web API : connexions fermées.")
 
@@ -73,8 +66,11 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+app.add_middleware(RequestLoggingMiddleware)
+
 # Inclusion des routeurs
 app.include_router(health_router)
+app.include_router(webhook_router)
 
 
 @app.get("/")

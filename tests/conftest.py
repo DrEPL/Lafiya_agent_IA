@@ -1,0 +1,158 @@
+"""Fixtures communes : configuration de test, faux Redis, payloads Meta signés."""
+
+import hashlib
+import hmac
+import json
+import time
+from collections.abc import AsyncIterator
+from typing import Any
+
+import httpx
+import pytest
+
+from app.api.webhook import get_enqueuer, get_redis
+from app.core.config import Settings, get_settings
+from app.core.logging import event_logger
+from app.main import app
+
+APP_SECRET = "test-app-secret"
+VERIFY_TOKEN = "test-verify-token"
+HASH_SECRET = "test-hash-secret"
+PHONE = "221770000001"
+TEXT = "Quels sont les signes du diabète ?"
+
+
+@pytest.fixture
+def settings() -> Settings:
+    """Configuration isolée du fichier .env."""
+    return Settings(
+        _env_file=None,  # type: ignore[call-arg]
+        MONGODB_URI="mongodb://localhost:27017",
+        QDRANT_URL="http://localhost:6333",
+        QDRANT_API_KEY="",
+        USER_HASH_SECRET=HASH_SECRET,
+        WHATSAPP_APP_SECRET=APP_SECRET,
+        WHATSAPP_VERIFY_TOKEN=VERIFY_TOKEN,
+    )
+
+
+class FakeRedis:
+    """Sous-ensemble asynchrone de redis.asyncio.Redis utilisé par l'application."""
+
+    def __init__(self) -> None:
+        self.data: dict[str, str] = {}
+        self.ttl: dict[str, int | None] = {}
+        self.fail_set = False
+
+    async def set(
+        self,
+        key: str,
+        value: str,
+        *,
+        nx: bool = False,
+        xx: bool = False,
+        ex: int | None = None,
+        keepttl: bool = False,
+    ) -> bool | None:
+        if self.fail_set:
+            raise ConnectionError("Redis indisponible")
+        exists = key in self.data
+        if (nx and exists) or (xx and not exists):
+            return None
+        self.data[key] = str(value)
+        if not keepttl:
+            self.ttl[key] = ex
+        return True
+
+    async def get(self, key: str) -> str | None:
+        return self.data.get(key)
+
+    async def exists(self, *keys: str) -> int:
+        return sum(key in self.data for key in keys)
+
+    async def delete(self, *keys: str) -> int:
+        removed = 0
+        for key in keys:
+            if self.data.pop(key, None) is not None:
+                removed += 1
+            self.ttl.pop(key, None)
+        return removed
+
+
+class FakeQueue:
+    """Remplace la mise en file Taskiq et enregistre les appels."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str, str]] = []
+        self.fail = False
+
+    async def __call__(self, wamid: str, user_hash: str, message_type: str) -> None:
+        if self.fail:
+            raise ConnectionError("broker indisponible")
+        self.calls.append((wamid, user_hash, message_type))
+
+
+@pytest.fixture
+def fake_redis() -> FakeRedis:
+    return FakeRedis()
+
+
+@pytest.fixture
+def fake_queue() -> FakeQueue:
+    return FakeQueue()
+
+
+@pytest.fixture(autouse=True)
+def clear_events() -> None:
+    event_logger.clear()
+
+
+@pytest.fixture
+async def client(
+    settings: Settings, fake_redis: FakeRedis, fake_queue: FakeQueue
+) -> AsyncIterator[httpx.AsyncClient]:
+    """Client HTTP sur l'application, sans lifespan ni service externe."""
+    app.dependency_overrides[get_settings] = lambda: settings
+    app.dependency_overrides[get_redis] = lambda: fake_redis
+    app.dependency_overrides[get_enqueuer] = lambda: fake_queue
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
+        yield http
+    app.dependency_overrides.clear()
+
+
+def sign(body: bytes, secret: str = APP_SECRET) -> str:
+    return "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+
+
+def message_payload(
+    *messages: dict[str, Any], statuses: list[dict[str, Any]] | None = None
+) -> dict[str, Any]:
+    """Payload au format WhatsApp Cloud API."""
+    value: dict[str, Any] = {
+        "messaging_product": "whatsapp",
+        "metadata": {"display_phone_number": "221330000000", "phone_number_id": "123"},
+        "contacts": [{"profile": {"name": "Awa Diop"}, "wa_id": PHONE}],
+    }
+    if messages:
+        value["messages"] = list(messages)
+    if statuses:
+        value["statuses"] = statuses
+    return {
+        "object": "whatsapp_business_account",
+        "entry": [{"id": "WABA", "changes": [{"field": "messages", "value": value}]}],
+    }
+
+
+def text_message(wamid: str = "wamid.TEST1", text: str = TEXT, age_seconds: int = 0) -> dict:
+    return {
+        "from": PHONE,
+        "id": wamid,
+        "timestamp": str(int(time.time()) - age_seconds),
+        "type": "text",
+        "text": {"body": text},
+    }
+
+
+def encode(payload: dict[str, Any]) -> bytes:
+    return json.dumps(payload).encode("utf-8")

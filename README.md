@@ -17,6 +17,35 @@ Assistant WhatsApp d'information et d'orientation sur le **diabète** et l'**hyp
   - Production : Qdrant Cloud, embeddings Voyage AI `voyage-4` (1 024 dimensions). Anthropic ne fournit pas d'embeddings. Voir ADR-016.
   - Développement : Qdrant local (Docker Compose, image `qdrant/qdrant:v1.20.2` alignée sur `qdrant-client`, voir ADR-018), embeddings Ollama `nomic-embed-text` (768 dimensions) ou Voyage AI. Voir ADR-011.
 
+## Démarrage en développement
+- Dépendances (versions figées par `uv.lock`) et services locaux :
+  ```powershell
+  uv sync --all-extras
+  ```
+  ```powershell
+  docker compose up -d
+  ```
+- Processus Web (FastAPI, webhook sur `/webhook`) :
+  ```powershell
+  .venv\Scripts\python.exe -m uvicorn app.main:app --port 8000
+  ```
+- Processus Worker (Taskiq) :
+  ```powershell
+  .venv\Scripts\taskiq.exe worker app.tasks.broker:broker app.tasks.process_message
+  ```
+- Tests (unitaires, et intégration contre le Redis local, ignorée s'il est arrêté) :
+  ```powershell
+  .venv\Scripts\python.exe -m pytest
+  ```
+
+## Webhook WhatsApp (CDC §5, ADR-019)
+- `GET /webhook` : vérification de l'abonnement par Meta (`hub.challenge` renvoyé si `hub.verify_token` vaut `WHATSAPP_VERIFY_TOKEN`).
+- `POST /webhook` : signature `X-Hub-Signature-256` vérifiée sur le corps brut (403 sinon, et toujours 403 si `WHATSAPP_APP_SECRET` est vide), déduplication `dedup:{wamid}` en `SET NX EX` (7 jours), mise en file Taskiq, puis 200. Si la mise en file échoue, la clé est supprimée et la réponse est 500, pour que Meta renvoie le webhook.
+- La tâche ne reçoit que `wamid`, `user_hash` et le type du message. Le texte et le numéro sont déposés dans Redis sous `payload:{wamid}` (TTL `PAYLOAD_TTL_SECONDS`, 24 heures), jamais dans MongoDB ni dans les logs.
+- Événements plus anciens que `WEBHOOK_MAX_AGE_SECONDS` (7 jours) ignorés ; statuts et réactions journalisés sans mise en file.
+- Timeline d'un message dans MongoDB : `logs.find({"message_id": "<wamid>"})`. Les événements sont écrits par lots (buffer, CDC §9.4).
+- Le worker n'exécute encore que l'étape K1 (`worker_started`) : agent LangGraph et envoi WhatsApp à venir.
+
 ## Corpus Documentaire & Ingestion RAG
 - **11 fiches Web officielles** (OMS, OMS AFRO, IDF) converties en Markdown individuel dans [`data/sources_markdown/`](data/sources_markdown/). Les 4 fiches IDF sont hors de la liste du CDC §7.2 ; leur maintien est acté par ADR-017.
 - **26 guides cliniques complets en PDF** issus de l'OMS et d'OMS AFRO dans [`data/pdf/`](data/pdf/) (modules HEARTS, WHO PEN, lignes directrices hypertension, diabète, nutrition, sel, activité physique, obésité).
