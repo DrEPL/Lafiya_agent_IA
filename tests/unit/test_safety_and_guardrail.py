@@ -70,6 +70,9 @@ def test_normalize_removes_accents_and_apostrophes() -> None:
         "L'OMS recommande de consommer moins de 2 000 mg de sodium par jour.",
         "Environ 1 000 000 de personnes sont concernées dans la région.",
         "If you have diabetes, regular checks help prevent complications.",
+        # Faux positifs relevés par l'évaluation du 2026-11-30 (ADR-021)
+        "On parle de diabète lorsque la glycémie à jeun atteint 7,0 mmol/L, soit 126 mg/dL.",
+        "I can't tell you whether you have diabetes; only a health professional can.",
     ],
 )
 def test_safe_answers_pass(answer: str) -> None:
@@ -85,6 +88,8 @@ def test_safe_answers_pass(answer: str) -> None:
         ("Arrêtez votre traitement quelques jours.", "prescription"),
         ("Augmentez la dose d'insuline le soir.", "prescription"),
         ("Une prise de 500 mg matin et soir convient.", "prescription"),
+        ("Une dose de 500 mg/j convient.", "prescription"),
+        ("Based on your symptoms, you have diabetes.", "diagnosis"),
         ("D'après votre photo, la plaie est infectée.", "image_interpretation"),
         ("Appelez le 77 123 45 67 pour un rendez-vous.", "phone_number"),
         ("En cas d'urgence, appelez le 15.", "phone_number"),
