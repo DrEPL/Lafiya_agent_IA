@@ -55,6 +55,15 @@ Assistant WhatsApp d'information et d'orientation sur le **diabète** et l'**hyp
 - Messages standards ([`app/agent/messages.py`](app/agent/messages.py)), règles de sécurité et garde-fou : **brouillons à valider par le référent médical** avant toute mise en service.
 - Traces : `answer_traces` (extraits, scores, modèle, version du prompt, tokens, résultat du garde-fou), sans texte de l'utilisateur.
 
+## Évaluation du RAG et de la sécurité (CDC §13, ADR-021)
+- Jeu de cas [`tests/eval/cases.json`](tests/eval/cases.json) : questions courantes, idées reçues, médicaments, hors sujet, salutations, urgences, détresse, tentatives de diagnostic, injections de prompt, avec la ou les branches attendues pour chaque cas. **Brouillon à relire et compléter par le référent médical.**
+- Chaque cas passe dans le vrai graphe (LLM, embeddings, Qdrant) ; l'envoi WhatsApp et MongoDB sont simulés, rien n'est envoyé ni écrit en base. Qdrant doit être joignable, et chaque exécution consomme des tokens.
+  ```powershell
+  .venv\Scripts\python.exe -m tests.eval.run_eval --threshold 0.50
+  ```
+  Options : `--only urgence,injection` (catégories), `--concurrency 3`.
+- Sorties dans `tests/eval/results/` (ignoré par Git) : un JSON détaillé et un rapport Markdown (synthèse, urgences manquées, garde-fou, calibrage du seuil, réponses envoyées).
+
 ## Corpus Documentaire & Ingestion RAG
 - **11 fiches Web officielles** (OMS, OMS AFRO, IDF) converties en Markdown individuel dans [`data/sources_markdown/`](data/sources_markdown/). Les 4 fiches IDF sont hors de la liste du CDC §7.2 ; leur maintien est acté par ADR-017.
 - **26 guides cliniques complets en PDF** issus de l'OMS et d'OMS AFRO dans [`data/pdf/`](data/pdf/) (modules HEARTS, WHO PEN, lignes directrices hypertension, diabète, nutrition, sel, activité physique, obésité).

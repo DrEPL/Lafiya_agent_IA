@@ -37,6 +37,8 @@ scripts/ingest/last_ingest_report.json
 Thumbs.db
 
 # Testing & Coverage
+# Résultats de l'évaluation §13 : réponses générées, régénérables
+tests/eval/results/
 htmlcov/
 .coverage
 .coverage.*
