@@ -1,23 +1,46 @@
-"""Tâche Taskiq de traitement d'un message WhatsApp (processus Worker).
+"""Tâche Taskiq de traitement d'un message WhatsApp (CDC §2.3 K1 à K8, §5.5, §5.6).
 
-Les arguments ne contiennent ni texte ni numéro en clair (CDC §5.2, §10.4) :
-le worker relit le contenu déposé par le webhook dans Redis (ADR-019).
+Les arguments ne contiennent ni texte ni numéro en clair (§5.2, §10.4) : le
+worker relit le contenu déposé par le webhook dans Redis (ADR-019).
 
-État actuel : seule l'étape K1 (démarrage, événement worker_started) est en
-place. Le graphe LangGraph et l'envoi WhatsApp (K2 à K8) seront branchés à
-l'étape Worker ; d'ici là, le contenu déposé expire avec son TTL.
+Déroulé :
+- K1 : worker_started ; état « processing » dans inbound_messages. Un message
+  déjà traité (tâche redistribuée par le broker) n'est pas retraité.
+- Verrou Redis par utilisateur, pour répondre à ses messages dans l'ordre.
+- Profil pseudonyme : créé au premier contact, avec envoi du message d'accueil.
+- K2 à K7 : graphe LangGraph (app/agent/graph.py).
+- K8 : trace de réponse (answer_traces, sans texte), état final, clé de
+  déduplication à « done », suppression du contenu déposé dans Redis.
+- Erreur imprévue : erreur complète journalisée (type, message, pile) et
+  message de repli à l'utilisateur plutôt que le silence (§5.5).
 """
+
+import time
+import traceback
+from typing import cast
 
 from taskiq import Context, TaskiqDepends
 
+from app.agent.messages import StandardMessage, render, response_language
+from app.agent.prompts import PROMPT_VERSION
+from app.agent.state import AgentState, Route
 from app.core.logging import event_logger
-from app.core.redis import payload_key
-from app.tasks.broker import broker
+from app.core.redis import (
+    acquire_user_lock,
+    delete_payload,
+    load_payload,
+    mark_message_done,
+    release_user_lock,
+)
+from app.models.schemas import LogLevel, MessageState
+from app.services.store import TraceRecord
+from app.tasks.broker import PROCESS_MESSAGE_TASK, broker
+from app.tasks.worker import WorkerContext
 
-TASK_NAME = "process_message"
+MAX_STACKTRACE_CHARS = 4000
 
 
-@broker.task(task_name=TASK_NAME)
+@broker.task(task_name=PROCESS_MESSAGE_TASK)
 async def process_message_task(
     wamid: str,
     user_hash: str,
@@ -31,13 +54,196 @@ async def process_message_task(
         user_hash: Pseudonyme de l'expéditeur (HMAC du numéro).
         message_type: Type WhatsApp du message (text, interactive, image...).
     """
-    payload_found = bool(await context.state.redis.exists(payload_key(wamid)))
+    await handle_message(wamid, user_hash, message_type, context.state.worker)
+
+
+async def handle_message(wamid: str, user_hash: str, message_type: str, ctx: WorkerContext) -> None:
+    """Exécute les étapes K1 à K8 pour un message."""
+    started = time.perf_counter()
+    payload = await load_payload(ctx.redis, wamid)
     event_logger.emit(
         "worker_started",
         message_id=wamid,
         detail={
             "user_hash": user_hash,
             "message_type": message_type,
-            "payload_found": payload_found,
+            "payload_found": payload is not None,
         },
     )
+
+    attempt = await ctx.store.begin_message(wamid, user_hash, message_type)
+    if attempt is None:
+        event_logger.emit("message_already_processed", message_id=wamid)
+        await mark_message_done(ctx.redis, wamid)
+        await delete_payload(ctx.redis, wamid)
+        return
+    if payload is None or not payload.get("from_number"):
+        # Contenu expiré ou absent : impossible de répondre sans numéro
+        event_logger.emit(
+            "payload_missing",
+            level=LogLevel.ERROR,
+            message_id=wamid,
+            detail={"user_hash": user_hash, "attempt": attempt},
+        )
+        await ctx.store.finish_message(wamid, MessageState.FAILED, "payload_missing")
+        await mark_message_done(ctx.redis, wamid)
+        return
+
+    lock = await acquire_user_lock(ctx.redis, user_hash)
+    if lock is None:
+        event_logger.emit(
+            "user_lock_timeout",
+            level=LogLevel.WARNING,
+            message_id=wamid,
+            detail={"user_hash": user_hash},
+        )
+
+    result: AgentState = {}
+    profile_language: str | None = None
+    try:
+        profile_language, is_new_user = await ctx.store.get_or_create_profile(user_hash)
+        initial: AgentState = {
+            "wamid": wamid,
+            "user_hash": user_hash,
+            "message_type": message_type,
+            "text": payload.get("text"),
+            "to_number": payload["from_number"],
+            "is_new_user": is_new_user,
+            "profile_language": profile_language,
+            "language": response_language(profile_language),
+            "flags": [],
+            "llm_usage": [],
+            "timings": {},
+        }
+        graph_started = time.perf_counter()
+        result = cast(AgentState, await ctx.agent.ainvoke(initial))
+        event_logger.emit(
+            "langgraph_completed",
+            message_id=wamid,
+            duration_ms=round((time.perf_counter() - graph_started) * 1000, 1),
+            detail={
+                "route": str(result.get("route")),
+                "reply_kind": result.get("reply_kind"),
+                "new_user": is_new_user,
+                "attempt": attempt,
+                "timings": result.get("timings", {}),
+            },
+        )
+        await _complete(wamid, user_hash, result, ctx, started)
+    except Exception as exc:
+        await _fail(wamid, payload["from_number"], profile_language, result, exc, ctx)
+    finally:
+        if lock is not None:
+            await release_user_lock(lock)
+
+
+async def _complete(
+    wamid: str, user_hash: str, result: AgentState, ctx: WorkerContext, started: float
+) -> None:
+    """K8 : trace de la réponse, état final et nettoyage de Redis."""
+    duration_ms = round((time.perf_counter() - started) * 1000, 1)
+    usage = result.get("llm_usage", [])
+    chunks = result.get("chunks", [])
+    await ctx.store.save_trace(
+        TraceRecord(
+            wamid=wamid,
+            language=result.get("language") or "fr,en",
+            detected_language=result.get("detected_language"),
+            reply_kind=result.get("reply_kind"),
+            intent=result.get("intent"),
+            safety_flags=result.get("flags", []),
+            chunk_ids=[chunk.chunk_id for chunk in chunks],
+            scores=[round(chunk.score, 4) for chunk in chunks],
+            model_id=ctx.settings.LLM_MODEL if usage else None,
+            prompt_version=PROMPT_VERSION if usage else None,
+            corpus_version=chunks[0].corpus_version if chunks else None,
+            guardrail_passed=result.get("guardrail_passed"),
+            input_tokens=sum(call.input_tokens for call in usage) if usage else None,
+            output_tokens=sum(call.output_tokens for call in usage) if usage else None,
+            duration_ms=duration_ms,
+        )
+    )
+
+    send_error = result.get("send_error")
+    state = MessageState.FAILED if send_error else MessageState.REPLIED
+    if result.get("route") != Route.STOP:
+        # Après STOP, le profil et les états de messages ont été supprimés
+        error = f"whatsapp:{send_error}" if send_error else None
+        await ctx.store.finish_message(wamid, state, error)
+        await ctx.store.touch_profile(user_hash, result.get("detected_language"))
+    await mark_message_done(ctx.redis, wamid)
+    await delete_payload(ctx.redis, wamid)
+
+    event_logger.emit(
+        "message_completed",
+        level=LogLevel.ERROR if send_error else LogLevel.INFO,
+        message_id=wamid,
+        duration_ms=duration_ms,
+        detail={
+            "user_hash": user_hash,
+            "state": state.value,
+            "route": str(result.get("route")),
+            "reply_kind": result.get("reply_kind"),
+            "sent": result.get("sent", []),
+            "input_tokens": sum(call.input_tokens for call in usage),
+            "output_tokens": sum(call.output_tokens for call in usage),
+        },
+    )
+
+
+async def _fail(
+    wamid: str,
+    to_number: str,
+    profile_language: str | None,
+    result: AgentState,
+    exc: Exception,
+    ctx: WorkerContext,
+) -> None:
+    """Erreur imprévue : journalisation complète puis repli, si rien n'a été envoyé."""
+    stacktrace = "".join(traceback.format_exception(exc))[-MAX_STACKTRACE_CHARS:]
+    event_logger.emit(
+        "worker_error",
+        level=LogLevel.ERROR,
+        message_id=wamid,
+        detail={
+            "error_type": type(exc).__name__,
+            "error": str(exc)[:500],
+            "stacktrace": stacktrace,
+        },
+    )
+    if not result.get("sent"):
+        language = result.get("language") or response_language(profile_language)
+        fallback = StandardMessage.FALLBACK.value
+        try:
+            sent_id = await ctx.sender.send_text(
+                to_number, render(StandardMessage.FALLBACK, language)
+            )
+        except Exception as send_exc:
+            event_logger.emit(
+                "whatsapp_failed",
+                level=LogLevel.ERROR,
+                message_id=wamid,
+                detail={"kind": fallback, "error_type": type(send_exc).__name__},
+            )
+        else:
+            event_logger.emit(
+                "whatsapp_sent",
+                message_id=wamid,
+                detail={"kind": fallback, "sent_message_id": sent_id},
+            )
+            event_logger.emit("fallback_sent", message_id=wamid)
+
+    for cleanup in (
+        lambda: ctx.store.finish_message(wamid, MessageState.FAILED, type(exc).__name__),
+        lambda: mark_message_done(ctx.redis, wamid),
+        lambda: delete_payload(ctx.redis, wamid),
+    ):
+        try:
+            await cleanup()
+        except Exception as cleanup_exc:
+            event_logger.emit(
+                "worker_cleanup_failed",
+                level=LogLevel.ERROR,
+                message_id=wamid,
+                detail={"error_type": type(cleanup_exc).__name__},
+            )

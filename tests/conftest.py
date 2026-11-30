@@ -78,6 +78,25 @@ class FakeRedis:
             self.ttl.pop(key, None)
         return removed
 
+    def lock(
+        self, name: str, timeout: float | None = None, blocking_timeout: float | None = None
+    ) -> "FakeLock":
+        return FakeLock(self, name)
+
+
+class FakeLock:
+    """Verrou Redis simulé : refusé si la clé est déjà posée."""
+
+    def __init__(self, redis: FakeRedis, name: str) -> None:
+        self.redis = redis
+        self.name = name
+
+    async def acquire(self) -> bool:
+        return bool(await self.redis.set(self.name, "1", nx=True))
+
+    async def release(self) -> None:
+        await self.redis.delete(self.name)
+
 
 class FakeQueue:
     """Remplace la mise en file Taskiq et enregistre les appels."""

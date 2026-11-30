@@ -10,7 +10,7 @@ Assistant WhatsApp d'information et d'orientation sur le **diabète** et l'**hyp
 
 ## Architecture
 - **Web API** : FastAPI (réception webhook Meta WhatsApp, déduplication Redis, mise en file Taskiq).
-- **Worker** : Taskiq + LangGraph (triage, garde-fous, recherche vectorielle Qdrant, génération LLM Anthropic Haiku 5.5, identifiant dans `LLM_MODEL`).
+- **Worker** : Taskiq + LangGraph (triage, garde-fous, recherche vectorielle Qdrant, génération LLM Anthropic Haiku 5.5, identifiant dans `LLM_MODEL`, envoi par l'API Graph de Meta).
 - **Stockage opérationnel & Logs** : MongoDB Atlas piloté par Beanie 2.x sur le client asynchrone PyMongo (index TTL sur les événements). Collections : `logs`, `inbound_messages`, `user_profiles`, `answer_traces`, `source_documents`, `ingestion_runs`, `health_facilities`, `emergency_contacts`.
 - **Cache & Déduplication** : Redis (TTL 7 jours sur les wamid).
 - **Base Vectorielle RAG** : collection `lafiya_corpus_who`.
@@ -29,9 +29,9 @@ Assistant WhatsApp d'information et d'orientation sur le **diabète** et l'**hyp
   ```powershell
   .venv\Scripts\python.exe -m uvicorn app.main:app --port 8000
   ```
-- Processus Worker (Taskiq) :
+- Processus Worker (Taskiq), un seul processus au MVP (CDC §4.5) ; sans `--workers`, Taskiq en démarre 2 :
   ```powershell
-  .venv\Scripts\taskiq.exe worker app.tasks.broker:broker app.tasks.process_message
+  .venv\Scripts\taskiq.exe worker app.tasks.broker:broker app.tasks.process_message --workers 1
   ```
 - Tests (unitaires, et intégration contre le Redis local, ignorée s'il est arrêté) :
   ```powershell
@@ -44,7 +44,16 @@ Assistant WhatsApp d'information et d'orientation sur le **diabète** et l'**hyp
 - La tâche ne reçoit que `wamid`, `user_hash` et le type du message. Le texte et le numéro sont déposés dans Redis sous `payload:{wamid}` (TTL `PAYLOAD_TTL_SECONDS`, 24 heures), jamais dans MongoDB ni dans les logs.
 - Événements plus anciens que `WEBHOOK_MAX_AGE_SECONDS` (7 jours) ignorés ; statuts et réactions journalisés sans mise en file.
 - Timeline d'un message dans MongoDB : `logs.find({"message_id": "<wamid>"})`. Les événements sont écrits par lots (buffer, CDC §9.4).
-- Le worker n'exécute encore que l'étape K1 (`worker_started`) : agent LangGraph et envoi WhatsApp à venir.
+
+## Worker et agent (CDC §2.3 K1 à K8, §6, ADR-020)
+- Graphe LangGraph ([`app/agent/graph.py`](app/agent/graph.py)) : type de message et commandes, triage par Haiku 5.5 doublé de règles déterministes (urgence, détresse, médicament), recherche dans Qdrant (extraits `validated`, langues `fr` et `en`), génération, garde-fou, envoi par l'API Graph de Meta.
+- Réponses directes, sans recherche : urgence et détresse (coordonnées de `emergency_contacts` uniquement), demande de médicament, hors périmètre, salutation, format non pris en charge, commandes AIDE, MENU et STOP. STOP supprime le profil et les états de messages de l'utilisateur.
+- Premier contact : message d'accueil avant la réponse ; poursuivre l'échange vaut acceptation.
+- Langue : réponse en anglais à un message en anglais, en français sinon, wolof compris tant qu'aucun texte en wolof n'est validé.
+- Retries : 3 tentatives par appel externe, délai exponentiel, erreurs temporaires seulement ; repli « difficulté technique » en cas d'échec définitif.
+- Seuil de score provisoire `RAG_SCORE_THRESHOLD=0.50`, à recalibrer sur le jeu de questions du §13. Penser à reporter la valeur dans `.env`.
+- Messages standards ([`app/agent/messages.py`](app/agent/messages.py)), règles de sécurité et garde-fou : **brouillons à valider par le référent médical** avant toute mise en service.
+- Traces : `answer_traces` (extraits, scores, modèle, version du prompt, tokens, résultat du garde-fou), sans texte de l'utilisateur.
 
 ## Corpus Documentaire & Ingestion RAG
 - **11 fiches Web officielles** (OMS, OMS AFRO, IDF) converties en Markdown individuel dans [`data/sources_markdown/`](data/sources_markdown/). Les 4 fiches IDF sont hors de la liste du CDC §7.2 ; leur maintien est acté par ADR-017.

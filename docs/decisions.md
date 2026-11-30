@@ -5,6 +5,44 @@ Règle : si la réponse à "pourquoi ce choix ?" n'est pas ici, c'est une dette 
 
 ---
 
+## 2026-11-24 — ADR-020 : Worker et agent LangGraph (étapes K1 à K8)
+
+**Contexte** : Le CDC décrit le traitement d'un message dans le worker (§2.3 K1 à K8), le graphe (§6.1), le triage (§6.2), la recherche (§6.3), la génération (§6.4), le garde-fou (§3.4), les retries (§5.5) et le verrou par utilisateur (§5.6). Plusieurs points étaient ouverts ou contradictoires ; ils ont été tranchés le 2026-11-24, et des essais sur les vrais services (Haiku 5.5, Voyage, Qdrant local) ont révélé deux contraintes du modèle.
+
+**Décision** :
+- Graphe : `intake` (type de message et commandes, étape K2) → `triage` et règles de sécurité → (`direct_reply` | `retrieve` → `generate` → `guardrail`) → `send`. Le nœud `intake` s'ajoute à la liste du §6.1.
+- Triage : un appel au modèle à sortie structurée (langue, intention, risque, périmètre, demande de médicament, détresse, contournement), puis des règles déterministes en français et en anglais (urgence, détresse, médicament) qui l'emportent. Si l'appel au modèle échoue, les règles s'appliquent seules : une urgence reconnue reçoit la réponse d'urgence ; sinon, repli.
+- Recherche : filtre `status = validated` et langues `fr` et `en` pour toute question (`RAG_SEARCH_LANGUAGES`). Le corpus validé compte 3 343 extraits en français, 273 en anglais et aucun en wolof ; Voyage est multilingue.
+- Langue de réponse : anglais pour un message en anglais, français dans tous les autres cas. Le wolof est détecté et journalisé, mais la réponse est en français tant qu'aucun texte en wolof n'a été validé localement (§2.4). Si la langue est inconnue, le message standard est bilingue français et anglais.
+- Seuil de score provisoire : 0,50 (`RAG_SCORE_THRESHOLD`), au lieu de 0,72. Mesures sur des questions réelles : signes du diabète 0,718, sel 0,683, facteurs de risque (anglais) 0,631, sucre 0,601, jeûne 0,594, contagion 0,562 ; gombo 0,517, auquel le modèle a répondu qu'il n'avait pas l'information ; question en wolof 0,263. À recalibrer sur le jeu de questions du §13.
+- Génération : Haiku 5.5 refuse le paramètre `temperature` (HTTP 400, « temperature is deprecated for this model ») ; il n'est pas transmis. Le modèle raisonne par défaut et ce raisonnement consomme le budget de sortie : à 600 tokens, des réponses arrivaient tronquées ou vides. `LLM_MAX_TOKENS` passe à 2 000, et une réponse coupée par la limite est remplacée par le repli. Le raisonnement est conservé : sans lui, le modèle ajoutait une phrase absente des extraits. Si les extraits ne répondent pas, le modèle renvoie un marqueur et l'utilisateur reçoit le message « aucune source ».
+- Garde-fou (ADR-007) : règles déterministes contre la formulation diagnostique, la recommandation thérapeutique, l'interprétation d'image ou de document, les numéros de téléphone, et une réponse vide ou de plus de 1 200 caractères. En cas d'échec, le repli technique du §2.7 est envoyé.
+- Retries (§5.5) : chaque appel externe est retenté 3 fois au plus, avec un délai exponentiel de 1 s puis 2 s (ou `Retry-After`, plafonné à 10 s), et seulement sur les erreurs temporaires (réseau, 429, 5xx). Les appels au LLM reposent sur les retries du SDK Anthropic (`max_retries=2`). SmartRetryMiddleware est écarté après vérification dans taskiq 0.13 : sans source de planification, `RedisStreamBroker` n'applique pas le délai, l'option exponentielle est en fait linéaire, et la tâche entière est rejouée, appels au LLM compris. Un envoi WhatsApp dont la lecture a expiré n'est pas rejoué, car Meta a pu l'accepter.
+- Échecs : une étape en erreur mène au message de repli. Un envoi WhatsApp en échec passe le message à `failed`, sans repli, qui emprunterait le même canal. Une erreur imprévue est journalisée en entier (`worker_error` : type, message, pile), puis le repli est envoyé si rien ne l'a été.
+- Idempotence côté worker : `inbound_messages` porte l'état (`processing`, `replied`, `failed`) et le nombre de tentatives. Une tâche redistribuée pour un message déjà `replied` n'est pas retraitée.
+- Verrou par utilisateur (§5.6) : `lock:user:{user_hash}`, expiration 180 s, attente 60 s ; au-delà, le message est traité sans verrou (`user_lock_timeout`). Le verrou empêche deux traitements simultanés pour un même utilisateur, mais ne garantit pas l'ordre d'arrivée : lors de l'essai, une urgence envoyée en 2e position parmi 4 messages a été traitée en dernier, 12 s après sa réception.
+- Un seul processus worker au MVP (§4.5) : `--workers 1`, car Taskiq en démarre 2 par défaut, qui chargent chacun l'agent.
+- Premier contact (§2.1, §10.4) : profil créé avec `consent_at`, message d'accueil envoyé avant la réponse. Poursuivre l'échange vaut acceptation.
+- Commandes : AIDE, MENU et HELP renvoient l'aide. STOP et ARRÊT suppriment le profil et les états de messages de l'utilisateur avant la confirmation, qui n'est pas envoyée si la suppression échoue. Les logs expirent avec leur TTL ; `answer_traces` ne porte pas le `user_hash`.
+- Urgence et détresse : coordonnées lues uniquement dans `emergency_contacts`, toutes zones confondues tant que la zone de l'utilisateur n'est pas connue (Q7, Q8). Si la collection est vide, le message ne contient aucun numéro.
+- Traces : une entrée `answer_traces` par message traité, avec deux champs ajoutés au §8.2 : `reply_kind` (réponse générée ou nom du message standard) et `detected_language`. `UserProfile.preferred_language` vaut `None` par défaut, comme au §8.2.
+- Envoi : API Graph `v27.0` (dernière version au 2026-11-24), configurable par `WHATSAPP_API_VERSION` et `WHATSAPP_API_BASE_URL`.
+- Le webhook met la tâche en file par son nom : le processus Web n'importe plus l'agent ni les bibliothèques LangChain.
+- `/ready` vérifie l'instance Qdrant interrogée par le worker : locale si `QDRANT_LOCAL_URL` est renseignée, sinon Cloud.
+- Événements ajoutés à la liste du §9.6 : `command_received`, `message_already_processed`, `payload_missing`, `user_lock_timeout`, `agent_step_failed`, `external_call_retry`, `emergency_contacts_loaded`, `user_data_deleted`, `worker_error`, `worker_cleanup_failed`.
+
+**Limites** :
+- Les messages standards, les listes de règles et le garde-fou sont des brouillons à valider par le référent médical (§2.7) ; les versions anglaises n'ont pas été relues. Le wolof n'est couvert ni par les règles ni par le garde-fou.
+- Le modèle classe « tension à 15/9 » en urgence, conformément à la consigne de prudence du §3.3. Ce comportement est à revoir avec le référent.
+- Ordre des réponses non garanti (voir le verrou ci-dessus). Un ordre strict demanderait un numéro de séquence par utilisateur, attribué par le webhook.
+- Ne sont pas faits : LangFuse (§9.9, dépendance à approuver, Q14 et Q15), limitation de débit (§10.5), mémoire conversationnelle (§2.5, Q4), feedback (§2.1), orientation par répertoire (§2.6, Q7 et Q8), vérification de conformité par le modèle (§3.4).
+
+**Écarts au CDC** : §2.3 K4 (filtre de langue), §5.5 (SmartRetryMiddleware non utilisé), §6.4 (température basse impossible avec Haiku 5.5), §6.1 (nœud `intake` ajouté).
+
+**Décideurs** : DrEPL (développeur) (2026-11-24).
+
+---
+
 ## 2026-11-24 — ADR-019 : Webhook WhatsApp, contenu des messages dans Redis et journalisation bufferisée
 
 **Contexte** : Le CDC §5.2 [DÉCIDÉ] écrit `process_message_task.kiq(message_id, from_number, text)`, puis exige que les arguments de la tâche ne contiennent ni le texte ni le numéro en clair : le worker doit les relire depuis une « source sécurisée ». Le §8 exclut le texte des collections MongoDB tant que Q4 n'est pas tranchée. Le worker a pourtant besoin du texte pour répondre et du numéro pour envoyer. Le §5.7 [PROPOSÉ] demande en outre d'ignorer les événements trop anciens, sans fixer de seuil, alors que Meta renvoie les webhooks en échec pendant 7 jours au plus.

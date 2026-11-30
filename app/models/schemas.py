@@ -102,7 +102,10 @@ class UserProfile(Document):
     """Profil pseudonyme de l'utilisateur (zéro PII stockée)."""
 
     user_hash: Annotated[str, Indexed(unique=True)]
-    preferred_language: str | None = "fr"  # "fr", "wo"
+    # Dernière langue détectée ("fr", "en", "wo") ; None tant qu'aucun texte
+    # n'a été trié (CDC §8.2). Un message en wolof reçoit une réponse en
+    # français tant que le wolof n'est pas validé (ADR-020).
+    preferred_language: str | None = None
     consent_at: datetime | None = None
     opted_out: bool = False
     created_at: datetime = Field(default_factory=utcnow)
@@ -150,7 +153,9 @@ class AnswerTrace(Document):
     """Trace d'audit technique d'une réponse générée."""
 
     wamid: Annotated[str, Indexed(unique=True)]
-    language: str
+    language: str  # langue de la réponse envoyée
+    detected_language: str | None = None  # langue détectée par le triage (ADR-020)
+    reply_kind: str | None = None  # "generated" ou nom du message standard (ADR-020)
     intent: str | None = None
     safety_flags: list[str] = Field(default_factory=list)
     chunk_ids: list[str] = Field(default_factory=list)

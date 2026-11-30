@@ -43,7 +43,8 @@ class Settings(BaseSettings):
     QDRANT_API_KEY: str
     QDRANT_COLLECTION: str = "lafiya_corpus_who"
 
-    # Qdrant local (Docker Compose) utilisé par l'ingestion en dev ; vide = QDRANT_URL
+    # Qdrant local (Docker Compose) utilisé en dev par l'ingestion, le worker et
+    # /ready ; vide = QDRANT_URL
     QDRANT_LOCAL_URL: str = ""
 
     # Embeddings (ADR-011, ADR-016) : "ollama" en dev local, "voyage" en prod
@@ -58,12 +59,20 @@ class Settings(BaseSettings):
     # LLM (§4.1, §6.4)
     ANTHROPIC_API_KEY: str = Field(default="")
     LLM_MODEL: str = "claude-haiku-5-5"  # Haiku 5.5 (CDC §4.1, §6.4)
+    # Longueur et délai maximaux (§6.4). Pas de température : Haiku 5.5 refuse
+    # ce paramètre (HTTP 400, « temperature is deprecated », ADR-020).
+    # Le budget de sortie inclut le raisonnement du modèle, actif par défaut :
+    # la longueur de la réponse est tenue par le prompt et le garde-fou.
+    LLM_MAX_TOKENS: int = 2000
+    LLM_TIMEOUT_SECONDS: float = 30.0
 
     # Meta WhatsApp Cloud API (§5.1, §5.2)
     WHATSAPP_VERIFY_TOKEN: str = Field(default="")
     WHATSAPP_APP_SECRET: str = Field(default="")
     WHATSAPP_ACCESS_TOKEN: str = Field(default="")
     WHATSAPP_PHONE_NUMBER_ID: str = Field(default="")
+    WHATSAPP_API_BASE_URL: str = "https://graph.facebook.com"
+    WHATSAPP_API_VERSION: str = "v27.0"  # dernière version Graph au 2026-11-24
 
     # Pseudonymisation & Sécurité (§10.4)
     USER_HASH_SECRET: str
@@ -75,7 +84,12 @@ class Settings(BaseSettings):
 
     # Paramètres RAG & Rate Limiting (§6.3, §10.5)
     RAG_TOP_K: int = 4
-    RAG_SCORE_THRESHOLD: float = 0.72
+    # Seuil provisoire mesuré sur des questions réelles (voyage-4), à recalibrer
+    # sur le jeu d'environ 40 questions du §13 (ADR-020)
+    RAG_SCORE_THRESHOLD: float = 0.50
+    # Langues du corpus interrogées pour toute question (ADR-020), séparées par
+    # des virgules : la réponse reste rédigée dans la langue de l'utilisateur
+    RAG_SEARCH_LANGUAGES: str = "fr,en"
     RATE_LIMIT_PER_MINUTE: int = 10
     RATE_LIMIT_PER_DAY: int = 100
 
@@ -84,6 +98,11 @@ class Settings(BaseSettings):
     LOG_BUFFER_SIZE: int = 50
     LOG_FLUSH_INTERVAL: int = 5
     LOG_RETENTION_DAYS: int = 30
+
+    @property
+    def rag_search_languages(self) -> list[str]:
+        """Langues du corpus interrogées par la recherche vectorielle."""
+        return [lang.strip() for lang in self.RAG_SEARCH_LANGUAGES.split(",") if lang.strip()]
 
 
 @lru_cache

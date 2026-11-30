@@ -2,7 +2,8 @@
 
 Conformité CDC (§5.1, §9.9) :
 - GET /health : liveness probe (disponibilité du processus FastAPI).
-- GET /ready : readiness probe (contrôle de santé de Redis, MongoDB Atlas et Qdrant Cloud).
+- GET /ready : readiness probe (contrôle de santé de Redis, MongoDB Atlas et de
+  l'instance Qdrant du worker : locale si QDRANT_LOCAL_URL est renseignée, sinon Cloud).
 """
 
 from typing import Any
@@ -13,6 +14,7 @@ from pymongo import AsyncMongoClient
 from qdrant_client import AsyncQdrantClient
 
 from app.core.config import get_settings
+from app.services.qdrant import qdrant_connection
 
 router = APIRouter(tags=["Health & Monitoring"])
 
@@ -52,9 +54,10 @@ async def readiness_check(response: Response) -> dict[str, Any]:
         checks["mongodb"] = f"error: {e}"
         is_ready = False
 
-    # 3. Vérification Qdrant Cloud
+    # 3. Vérification de l'instance Qdrant interrogée par le worker (locale ou Cloud)
     try:
-        q = AsyncQdrantClient(url=settings.QDRANT_URL, api_key=settings.QDRANT_API_KEY, timeout=3)
+        qdrant_url, qdrant_api_key = qdrant_connection(settings)
+        q = AsyncQdrantClient(url=qdrant_url, api_key=qdrant_api_key, timeout=3)
         await q.get_collections()
         await q.close()
         checks["qdrant"] = "ok"

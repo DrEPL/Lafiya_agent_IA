@@ -9,6 +9,8 @@ Conformité CDC :
   Taskiq (§5.2, §10.4) : le webhook les dépose sous payload:{wamid} avec un
   TTL court, le worker les relit puis les supprime après l'envoi (ADR-019).
   Ce contenu n'est jamais écrit dans MongoDB ni dans les logs.
+- Un verrou par utilisateur pseudonyme séquence ses messages dans le worker
+  (§5.6).
 """
 
 import json
@@ -16,9 +18,17 @@ from enum import StrEnum
 from typing import Any
 
 import redis.asyncio as aioredis
+from redis.asyncio.lock import Lock
+from redis.exceptions import LockError
 
 DEDUP_PREFIX = "dedup:"
 PAYLOAD_PREFIX = "payload:"
+USER_LOCK_PREFIX = "lock:user:"
+
+# Verrou par utilisateur (§5.6) : il expire seul si le worker s'arrête en
+# cours de traitement ; au-delà de l'attente, le message est traité sans verrou.
+USER_LOCK_TTL_SECONDS = 180
+USER_LOCK_WAIT_SECONDS = 60
 
 
 class DedupState(StrEnum):
@@ -77,3 +87,29 @@ async def load_payload(redis: aioredis.Redis, wamid: str) -> dict[str, Any] | No
 async def delete_payload(redis: aioredis.Redis, wamid: str) -> None:
     """Supprime le contenu déposé, une fois la réponse envoyée."""
     await redis.delete(payload_key(wamid))
+
+
+def user_lock_key(user_hash: str) -> str:
+    return f"{USER_LOCK_PREFIX}{user_hash}"
+
+
+async def acquire_user_lock(redis: aioredis.Redis, user_hash: str) -> Lock | None:
+    """Attend le verrou de l'utilisateur, pour répondre à ses messages dans l'ordre.
+
+    Returns:
+        Le verrou acquis, ou None si l'attente a dépassé USER_LOCK_WAIT_SECONDS.
+    """
+    lock = redis.lock(
+        user_lock_key(user_hash),
+        timeout=USER_LOCK_TTL_SECONDS,
+        blocking_timeout=USER_LOCK_WAIT_SECONDS,
+    )
+    return lock if await lock.acquire() else None
+
+
+async def release_user_lock(lock: Lock) -> None:
+    """Libère le verrou ; sans effet s'il a déjà expiré."""
+    try:
+        await lock.release()
+    except LockError:
+        pass

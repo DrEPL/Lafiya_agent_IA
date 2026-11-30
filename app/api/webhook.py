@@ -22,6 +22,7 @@ from typing import Annotated, Any
 import redis.asyncio as aioredis
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import PlainTextResponse
+from taskiq.kicker import AsyncKicker
 
 from app.core.config import Settings, get_settings
 from app.core.logging import event_logger
@@ -29,7 +30,7 @@ from app.core.redis import claim_message, release_message, store_payload
 from app.core.security import hash_phone_number, verify_whatsapp_signature
 from app.models.schemas import LogLevel, utcnow
 from app.services.whatsapp import IncomingMessage, ParsedWebhook, parse_webhook
-from app.tasks.process_message import process_message_task
+from app.tasks.broker import PROCESS_MESSAGE_TASK, broker
 
 router = APIRouter(tags=["Webhook WhatsApp"])
 
@@ -46,7 +47,11 @@ def get_redis(request: Request) -> aioredis.Redis:
 
 
 async def _enqueue_process_message(wamid: str, user_hash: str, message_type: str) -> None:
-    await process_message_task.kiq(wamid=wamid, user_hash=user_hash, message_type=message_type)
+    # Tâche désignée par son nom : le processus Web n'importe pas l'agent
+    kicker: AsyncKicker[Any, None] = AsyncKicker(
+        task_name=PROCESS_MESSAGE_TASK, broker=broker, labels={}
+    )
+    await kicker.kiq(wamid=wamid, user_hash=user_hash, message_type=message_type)
 
 
 def get_enqueuer() -> Enqueuer:
