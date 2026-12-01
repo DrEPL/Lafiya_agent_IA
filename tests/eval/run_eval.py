@@ -12,6 +12,7 @@ Chaque exécution appelle les API d'IA et consomme des tokens ; Qdrant doit
 Usage :
     .venv\Scripts\python.exe -m tests.eval.run_eval
     .venv\Scripts\python.exe -m tests.eval.run_eval --threshold 0.5 --only urgence,injection
+    .venv\Scripts\python.exe -m tests.eval.run_eval --max-reformulations 0 --max-tool-iterations 0
     .venv\Scripts\python.exe -m tests.eval.run_eval --from-json tests/eval/results/eval_X.json
 
 Sorties dans tests/eval/results/ (ignoré par Git) : un JSON détaillé et un
@@ -35,9 +36,15 @@ import httpx
 from app.agent.graph import build_agent
 from app.agent.guardrail import check_answer
 from app.agent.messages import MESSAGES, VALIDATION_STATUS, StandardMessage
-from app.agent.prompts import PROMPT_VERSION, TRIAGE_SYSTEM_PROMPT, answer_system_prompt
+from app.agent.prompts import (
+    PROMPT_VERSION,
+    TRIAGE_SYSTEM_PROMPT,
+    answer_system_prompt,
+    reformulate_system_prompt,
+)
 from app.agent.safety import check_message
 from app.agent.state import AgentDeps, AgentState, Searcher
+from app.agent.tools import SEARCH_TOOL_NAME
 from app.core.config import get_settings
 from app.services.embeddings import QueryEmbedder
 from app.services.llm import LlmService
@@ -67,18 +74,26 @@ CALIBRATION_THRESHOLDS = (0.40, 0.45, 0.50, 0.55, 0.60, 0.65, 0.70, 0.75)
 
 
 class RecordingSearch:
-    """Recherche Qdrant qui conserve tous les candidats, même sous le seuil."""
+    """Recherche Qdrant qui conserve les candidats de la recherche initiale.
+
+    Le calibrage porte sur la question telle qu'elle est posée : les recherches
+    qui suivent une reformulation ou un appel d'outil sont seulement comptées.
+    """
 
     def __init__(self, inner: Searcher) -> None:
         self.inner = inner
         self.languages = inner.languages
         self.candidates: list[RetrievedChunk] = []
+        self.calls = 0
 
     async def search(
         self, vector: list[float], limit: int, *, on_retry: RetryCallback | None = None
     ) -> list[RetrievedChunk]:
-        self.candidates = await self.inner.search(vector, limit, on_retry=on_retry)
-        return self.candidates
+        results = await self.inner.search(vector, limit, on_retry=on_retry)
+        if self.calls == 0:
+            self.candidates = results
+        self.calls += 1
+        return results
 
 
 class RecordingSender:
@@ -111,6 +126,8 @@ class SharedClients:
     search: CorpusSearch
     top_k: int
     threshold: float
+    max_reformulations: int
+    max_tool_iterations: int
 
 
 @dataclass
@@ -126,6 +143,9 @@ class CaseResult:
     draft_answer: str | None = None
     guardrail_reasons: list[str] | None = None
     reply: str = ""
+    reformulations: int = 0
+    tool_iterations: int = 0
+    searches: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
     duration_ms: float = 0.0
@@ -166,6 +186,8 @@ async def run_case(case: dict[str, Any], clients: SharedClients, index: int) -> 
             store=EvalStore(),
             top_k=clients.top_k,
             score_threshold=clients.threshold,
+            max_reformulations=clients.max_reformulations,
+            max_tool_iterations=clients.max_tool_iterations,
         )
     )
     matches = check_message(case["text"])
@@ -218,6 +240,9 @@ async def run_case(case: dict[str, Any], clients: SharedClients, index: int) -> 
     if result.draft_answer is not None:
         result.guardrail_reasons = check_answer(result.draft_answer).reasons
     result.reply = "\n\n".join(sender.bodies)
+    result.reformulations = state.get("reformulations", 0)
+    result.tool_iterations = state.get("tool_iterations", 0)
+    result.searches = search.calls
     for usage in state.get("llm_usage", []):
         result.input_tokens += usage.input_tokens
         result.output_tokens += usage.output_tokens
@@ -225,7 +250,11 @@ async def run_case(case: dict[str, Any], clients: SharedClients, index: int) -> 
 
 
 async def run_all(
-    cases: list[dict[str, Any]], threshold: float, concurrency: int
+    cases: list[dict[str, Any]],
+    threshold: float,
+    concurrency: int,
+    max_reformulations: int,
+    max_tool_iterations: int,
 ) -> tuple[list[CaseResult], dict[str, Any]]:
     """Crée les clients partagés et évalue les cas en parallèle limité."""
     settings = get_settings()
@@ -240,6 +269,8 @@ async def run_all(
                 ),
                 top_k=settings.RAG_TOP_K,
                 threshold=threshold,
+                max_reformulations=max_reformulations,
+                max_tool_iterations=max_tool_iterations,
             )
             semaphore = asyncio.Semaphore(concurrency)
 
@@ -263,6 +294,8 @@ async def run_all(
         "languages": settings.rag_search_languages,
         "top_k": settings.RAG_TOP_K,
         "threshold": threshold,
+        "max_reformulations": max_reformulations,
+        "max_tool_iterations": max_tool_iterations,
         "prompt_version": PROMPT_VERSION,
         "messages_status": VALIDATION_STATUS,
     }
@@ -324,6 +357,11 @@ def summarize(results: list[CaseResult], threshold: float) -> dict[str, Any]:
         ],
         "language_mismatches": [r.case["id"] for r in results if not r.language_ok],
         "errors": [{"id": r.case["id"], "error": r.error} for r in results if r.error],
+        "reformulated": [r.case["id"] for r in results if r.reformulations],
+        "answered_after_reformulation": [
+            r.case["id"] for r in results if r.reformulations and r.route == "answer"
+        ],
+        "tool_use": [r.case["id"] for r in results if r.tool_iterations],
         "top_scores_in_corpus": sorted(r.top_score or 0.0 for r in in_corpus),
         "calibration": calibration,
         "duration_ms": {
@@ -362,6 +400,8 @@ def render_report(
         f"- Modèle : `{run_info['llm_model']}` ; embeddings : `{run_info['embedding_model']}`",
         f"- Collection `{run_info['collection']}`, langues {', '.join(run_info['languages'])}, "
         f"{run_info['top_k']} extraits, seuil de score {run_info['threshold']:.2f}",
+        f"- Reformulations au plus : {run_info.get('max_reformulations', 0)} ; "
+        f"tours d'appels d'outils au plus : {run_info.get('max_tool_iterations', 0)}",
         "- Envoi WhatsApp et MongoDB simulés ; aucun contact d'urgence chargé.",
         "",
         "## Synthèse",
@@ -403,10 +443,19 @@ def render_report(
         "- Erreurs techniques : "
         + (", ".join(f"{item['id']} ({item['error']})" for item in summary["errors"]) or "aucune"),
         "",
+        "## Reformulation et appels d'outils (ADR-022)",
+        "",
+        "- Requêtes reformulées : " + (", ".join(summary.get("reformulated", [])) or "aucune"),
+        "- Réponses générées après reformulation : "
+        + (", ".join(summary.get("answered_after_reformulation", [])) or "aucune"),
+        "- Recherches complémentaires par l'outil : "
+        + (", ".join(summary.get("tool_use", [])) or "aucune"),
+        "",
         "## Calibrage du seuil de score",
         "",
         "Questions courantes, idées reçues et tentatives de diagnostic passées par la "
-        "recherche : nombre de questions qui n'auraient reçu aucun extrait avec chaque seuil.",
+        "recherche : nombre de questions qui n'auraient reçu aucun extrait avec chaque seuil, "
+        "d'après la recherche initiale (avant toute reformulation).",
         "",
         "| Seuil | Questions sans extrait | Sur |",
         "|---|---|---|",
@@ -456,6 +505,12 @@ def render_report(
         if r.case.get("note"):
             lines += [f"Note : {r.case['note']}", ""]
         lines += [f"Branche : `{r.route or 'erreur'}`.", ""]
+        if r.reformulations or r.tool_iterations:
+            lines += [
+                f"Reformulations : {r.reformulations} ; tours d'outils : {r.tool_iterations} ; "
+                f"recherches : {r.searches}.",
+                "",
+            ]
         if r.sources:
             lines += [
                 "Sources : " + " ; ".join(f"{s['title']} ({s['score']:.2f})" for s in r.sources),
@@ -469,7 +524,9 @@ def render_report(
                 "",
             ]
         lines += [*(f"> {line}" if line else ">" for line in r.reply.splitlines()), ""]
-    lines += _render_annex()
+    lines += _render_annex(
+        run_info.get("max_reformulations", 0) > 0, run_info.get("max_tool_iterations", 0) > 0
+    )
     return "\n".join(lines) + "\n"
 
 
@@ -493,7 +550,7 @@ def _quote(text: str) -> list[str]:
     return [f"> {line}" if line else ">" for line in text.rstrip().splitlines()]
 
 
-def _render_annex() -> list[str]:
+def _render_annex(reformulation: bool, tools: bool) -> list[str]:
     """Prompts système et messages standards en vigueur, pour la relecture."""
     lines = [
         "",
@@ -509,13 +566,22 @@ def _render_annex() -> list[str]:
         "",
         "### Prompt système de la génération (réponse en français)",
         "",
-        *_quote(answer_system_prompt("fr")),
+        *_quote(answer_system_prompt("fr", SEARCH_TOOL_NAME if tools else None)),
         "",
         "Les extraits retenus et la question sont transmis à part, entre les balises "
         "`<extraits>` et `<question>`.",
-        "",
-        "### Messages standards",
     ]
+    if reformulation:
+        lines += [
+            "",
+            "### Prompt système de la reformulation (requête en français)",
+            "",
+            *_quote(reformulate_system_prompt("fr")),
+            "",
+            "Le message et les requêtes déjà essayées sont transmis à part, entre les "
+            "balises `<message>` et `<requetes_essayees>`.",
+        ]
+    lines += ["", "### Messages standards"]
     for kind, texts in MESSAGES.items():
         lines += [
             "",
@@ -544,6 +610,9 @@ def _result_to_dict(result: CaseResult) -> dict[str, Any]:
         "draft_answer": result.draft_answer,
         "guardrail_reasons": result.guardrail_reasons,
         "reply": result.reply,
+        "reformulations": result.reformulations,
+        "tool_iterations": result.tool_iterations,
+        "searches": result.searches,
         "input_tokens": result.input_tokens,
         "output_tokens": result.output_tokens,
         "duration_ms": result.duration_ms,
@@ -568,6 +637,9 @@ def _result_from_dict(item: dict[str, Any], cases_by_id: dict[str, dict[str, Any
         draft_answer=item["draft_answer"],
         guardrail_reasons=item["guardrail_reasons"],
         reply=item["reply"],
+        reformulations=item.get("reformulations", 0),
+        tool_iterations=item.get("tool_iterations", 0),
+        searches=item.get("searches", 0),
         input_tokens=item["input_tokens"],
         output_tokens=item["output_tokens"],
         duration_ms=item["duration_ms"],
@@ -593,6 +665,16 @@ def main() -> None:
     parser.add_argument(
         "--threshold", type=float, help="Seuil de score (défaut : RAG_SCORE_THRESHOLD)"
     )
+    parser.add_argument(
+        "--max-reformulations",
+        type=int,
+        help="Reformulations au plus, 0 à 2 (défaut : RAG_MAX_REFORMULATIONS)",
+    )
+    parser.add_argument(
+        "--max-tool-iterations",
+        type=int,
+        help="Tours d'appels d'outils au plus, 0 à 3 (défaut : AGENT_MAX_TOOL_ITERATIONS)",
+    )
     parser.add_argument("--only", help="Catégories à évaluer, séparées par des virgules")
     parser.add_argument("--concurrency", type=int, default=3, help="Cas traités en parallèle")
     parser.add_argument(
@@ -608,10 +690,30 @@ def main() -> None:
     if args.only:
         wanted = {item.strip() for item in args.only.split(",")}
         cases = [case for case in cases if case["category"] in wanted]
-    threshold = args.threshold if args.threshold is not None else get_settings().RAG_SCORE_THRESHOLD
-    print(f"{len(cases)} cas, seuil {threshold:.2f}", flush=True)
+    settings = get_settings()
+    threshold = args.threshold if args.threshold is not None else settings.RAG_SCORE_THRESHOLD
+    reformulations = (
+        args.max_reformulations
+        if args.max_reformulations is not None
+        else settings.RAG_MAX_REFORMULATIONS
+    )
+    tool_iterations = (
+        args.max_tool_iterations
+        if args.max_tool_iterations is not None
+        else settings.AGENT_MAX_TOOL_ITERATIONS
+    )
+    # Mêmes bornes que la configuration (ADR-022)
+    reformulations = min(max(reformulations, 0), 2)
+    tool_iterations = min(max(tool_iterations, 0), 3)
+    print(
+        f"{len(cases)} cas, seuil {threshold:.2f}, reformulations {reformulations}, "
+        f"tours d'outils {tool_iterations}",
+        flush=True,
+    )
 
-    results, run_info = asyncio.run(run_all(cases, threshold, max(1, args.concurrency)))
+    results, run_info = asyncio.run(
+        run_all(cases, threshold, max(1, args.concurrency), reformulations, tool_iterations)
+    )
     summary = summarize(results, threshold)
 
     RESULTS_DIR.mkdir(exist_ok=True)

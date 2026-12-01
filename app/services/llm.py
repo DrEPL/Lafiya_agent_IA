@@ -1,26 +1,36 @@
-"""Appels au LLM Anthropic Haiku 5.5 : triage et génération (CDC §6.2, §6.4).
+"""Appels au LLM Anthropic Haiku 5.5 : triage, reformulation et génération.
+
+CDC §6.2, §6.4 ; reformulation et outils : ADR-022.
 
 - Triage : un seul appel à sortie structurée, validée par Pydantic, qui
   renvoie langue, intention, niveau de risque et appartenance au périmètre.
-- Génération : réponse courte fondée exclusivement sur les extraits.
+- Reformulation : nouvelle requête de recherche quand aucun extrait
+  n'atteint le seuil ; elle sert seulement à la recherche vectorielle.
+- Génération : réponse courte fondée exclusivement sur les extraits. Le
+  modèle peut appeler les outils déclarés (appels parallèles désactivés) ;
+  au dernier tour autorisé, tool_choice « none » l'oblige à répondre.
 - Modèle, longueur et délai maximaux viennent de la configuration. La
   température n'est pas transmise : Haiku 5.5 la refuse (ADR-020). Les
   erreurs temporaires (réseau, 429, 5xx) sont rejouées par le SDK
   Anthropic : max_retries=2, soit 3 tentatives (§5.5).
 """
 
+import re
 import time
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 from langchain_anthropic import ChatAnthropic
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from pydantic import BaseModel, Field, SecretStr
 
 from app.agent.prompts import (
     TRIAGE_SYSTEM_PROMPT,
     answer_system_prompt,
     answer_user_prompt,
+    reformulate_system_prompt,
+    reformulate_user_prompt,
     triage_user_prompt,
 )
 from app.core.config import Settings
@@ -29,6 +39,9 @@ from app.services.qdrant import RetrievedChunk
 LLM_MAX_RETRIES = 2  # 3 tentatives au total (CDC §5.5)
 # Raisonnement compris (environ 150 à 200 tokens observés pour un triage)
 TRIAGE_MAX_TOKENS = 1000
+REFORMULATE_MAX_TOKENS = 1000
+# Longueur maximale d'une requête de recherche (reformulation ou outil)
+MAX_QUERY_CHARS = 300
 
 
 class TriageResult(BaseModel):
@@ -62,12 +75,33 @@ class AnswerTruncatedError(Exception):
     """Réponse coupée par la limite de tokens : elle ne doit pas être envoyée."""
 
 
+def clean_query(text: str) -> str:
+    """Requête de recherche sur une ligne, sans guillemets, tronquée à MAX_QUERY_CHARS."""
+    query = re.sub(r"\s+", " ", text).strip().strip("\"'«» ").strip()
+    return query[:MAX_QUERY_CHARS]
+
+
+def answer_messages(
+    question: str, chunks: Sequence[RetrievedChunk], language: str, search_tool: str | None
+) -> list[BaseMessage]:
+    """Messages initiaux de la génération : prompt système et extraits retenus.
+
+    Args:
+        search_tool: Nom de l'outil de recherche disponible, None sans outil.
+    """
+    return [
+        SystemMessage(answer_system_prompt(language, search_tool)),
+        HumanMessage(answer_user_prompt(question, [(c.document_title, c.text) for c in chunks])),
+    ]
+
+
 class LlmService:
     """Client du modèle de langage, partagé par le worker."""
 
     def __init__(self, settings: Settings) -> None:
         self.model = settings.LLM_MODEL
         self._chat = self._build(settings, settings.LLM_MAX_TOKENS)
+        self._reformulate = self._build(settings, REFORMULATE_MAX_TOKENS)
         self._triage = self._build(settings, TRIAGE_MAX_TOKENS).with_structured_output(
             TriageResult, include_raw=True
         )
@@ -106,28 +140,67 @@ class LlmService:
             raise TriageParsingError(type(error).__name__ if error else "no_parsed_output")
         return parsed, usage
 
-    async def answer(
-        self, question: str, chunks: list[RetrievedChunk], language: str
+    async def reformulate(
+        self, text: str, language: str, previous_queries: list[str]
     ) -> tuple[str, LlmUsage]:
-        """Rédige une réponse fondée sur les extraits.
+        """Rédige une nouvelle requête de recherche pour la question.
+
+        Returns:
+            La requête nettoyée (vide si le modèle n'a rien renvoyé) et la consommation.
+
+        Raises:
+            AnswerTruncatedError: requête coupée par la limite de tokens.
+            Exception: erreur de l'API Anthropic après les retries du SDK.
+        """
+        started = time.perf_counter()
+        message = await self._reformulate.ainvoke(
+            [
+                SystemMessage(reformulate_system_prompt(language)),
+                HumanMessage(reformulate_user_prompt(text, previous_queries)),
+            ]
+        )
+        duration_ms = (time.perf_counter() - started) * 1000
+        if message.response_metadata.get("stop_reason") == "max_tokens":
+            raise AnswerTruncatedError("max_tokens")
+        return clean_query(message.text), self._usage("reformulate", message, duration_ms)
+
+    async def answer(
+        self,
+        messages: list[BaseMessage],
+        tools: Sequence[Mapping[str, Any]] = (),
+        *,
+        tools_allowed: bool = False,
+    ) -> tuple[AIMessage, LlmUsage]:
+        """Un tour de génération : réponse finale ou appel d'outil.
+
+        Args:
+            messages: Prompt système, extraits et question, puis les tours
+                précédents (appels d'outils et leurs résultats).
+            tools: Schémas des outils, au format Anthropic. À transmettre dès
+                que l'historique contient un appel d'outil, même s'il n'est
+                plus permis d'en faire.
+            tools_allowed: False : tool_choice « none », réponse en texte.
 
         Raises:
             AnswerTruncatedError: réponse coupée par LLM_MAX_TOKENS.
             Exception: erreur de l'API Anthropic après les retries du SDK.
         """
         started = time.perf_counter()
-        message = await self._chat.ainvoke(
-            [
-                SystemMessage(answer_system_prompt(language)),
-                HumanMessage(
-                    answer_user_prompt(question, [(c.document_title, c.text) for c in chunks])
-                ),
-            ]
-        )
+        if tools and tools_allowed:
+            model = self._chat.bind_tools(
+                list(tools), tool_choice={"type": "auto"}, parallel_tool_calls=False
+            )
+        elif tools:
+            model = self._chat.bind_tools(list(tools), tool_choice={"type": "none"})
+        else:
+            model = self._chat
+        message = await model.ainvoke(messages)
         duration_ms = (time.perf_counter() - started) * 1000
+        if not isinstance(message, AIMessage):
+            raise TypeError(f"unexpected_output:{type(message).__name__}")
         if message.response_metadata.get("stop_reason") == "max_tokens":
             raise AnswerTruncatedError("max_tokens")
-        return message.text.strip(), self._usage("answer", message, duration_ms)
+        return message, self._usage("answer", message, duration_ms)
 
     def _usage(self, operation: str, message: object, duration_ms: float) -> LlmUsage:
         metadata = message.usage_metadata if isinstance(message, AIMessage) else None

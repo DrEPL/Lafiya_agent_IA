@@ -1,13 +1,18 @@
 """État du graphe LangGraph et dépendances de l'agent (CDC §6.1).
 
 L'état vit en mémoire le temps d'un message : il contient le texte et le
-numéro de l'utilisateur, qui ne sont jamais journalisés ni écrits dans
-MongoDB (§9.8, §10.4). Aucun checkpointer n'est configuré.
+numéro de l'utilisateur, ainsi que les requêtes reformulées et l'échange avec
+le modèle pendant la génération, qui en dérivent. Rien de cela n'est
+journalisé ni écrit dans MongoDB (§9.8, §10.4). Aucun checkpointer n'est
+configuré.
 """
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Protocol, TypedDict
+from typing import Any, Protocol, TypedDict
+
+from langchain_core.messages import AIMessage, BaseMessage
 
 from app.services.llm import LlmUsage, TriageResult
 from app.services.qdrant import RetrievedChunk
@@ -51,7 +56,12 @@ class AgentState(TypedDict, total=False):
     flags: list[str]
     route: Route
     # RAG (K4 à K6)
-    chunks: list[RetrievedChunk]
+    search_query: str | None  # dernière requête reformulée, jamais journalisée
+    search_queries: list[str]  # reformulations essayées, jamais journalisées
+    reformulations: int  # reformulations faites (ADR-022)
+    chunks: list[RetrievedChunk]  # extraits au-dessus du seuil, recherche et outils
+    messages: list[BaseMessage]  # échange avec le modèle pendant la génération
+    tool_iterations: int  # tours d'appels d'outils exécutés (ADR-022)
     draft_answer: str | None
     guardrail_passed: bool | None
     # Réponse et envoi (K7)
@@ -69,9 +79,17 @@ class LanguageModel(Protocol):
 
     async def triage(self, text: str) -> tuple[TriageResult, LlmUsage]: ...
 
-    async def answer(
-        self, question: str, chunks: list[RetrievedChunk], language: str
+    async def reformulate(
+        self, text: str, language: str, previous_queries: list[str]
     ) -> tuple[str, LlmUsage]: ...
+
+    async def answer(
+        self,
+        messages: list[BaseMessage],
+        tools: Sequence[Mapping[str, Any]] = (),
+        *,
+        tools_allowed: bool = False,
+    ) -> tuple[AIMessage, LlmUsage]: ...
 
 
 class Embedder(Protocol):
@@ -114,3 +132,6 @@ class AgentDeps:
     store: AgentStore
     top_k: int
     score_threshold: float
+    # Bornes de la reformulation et des appels d'outils (ADR-022) ; 0 : désactivés
+    max_reformulations: int = 0
+    max_tool_iterations: int = 0

@@ -90,6 +90,11 @@ class Settings(BaseSettings):
     # Langues du corpus interrogées pour toute question (ADR-020), séparées par
     # des virgules : la réponse reste rédigée dans la langue de l'utilisateur
     RAG_SEARCH_LANGUAGES: str = "fr,en"
+    # Reformulations de la requête par le modèle quand aucun extrait n'atteint
+    # le seuil, avant le message « aucune source » (ADR-022). 0 : désactivée
+    RAG_MAX_REFORMULATIONS: int = Field(default=2, ge=0, le=2)
+    # Tours d'appels d'outils pendant la génération (ADR-022). 0 : sans outil
+    AGENT_MAX_TOOL_ITERATIONS: int = Field(default=2, ge=0, le=3)
     RATE_LIMIT_PER_MINUTE: int = 10
     RATE_LIMIT_PER_DAY: int = 100
 

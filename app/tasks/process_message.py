@@ -127,6 +127,8 @@ async def handle_message(wamid: str, user_hash: str, message_type: str, ctx: Wor
                 "new_user": is_new_user,
                 "attempt": attempt,
                 "timings": result.get("timings", {}),
+                "reformulations": result.get("reformulations", 0),
+                "tool_iterations": result.get("tool_iterations", 0),
             },
         )
         await _complete(wamid, user_hash, result, ctx, started)

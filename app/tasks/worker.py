@@ -65,6 +65,8 @@ def create_worker_context(settings: Settings, redis: aioredis.Redis) -> WorkerCo
         store=store,
         top_k=settings.RAG_TOP_K,
         score_threshold=settings.RAG_SCORE_THRESHOLD,
+        max_reformulations=settings.RAG_MAX_REFORMULATIONS,
+        max_tool_iterations=settings.AGENT_MAX_TOOL_ITERATIONS,
     )
     return WorkerContext(
         settings=settings,

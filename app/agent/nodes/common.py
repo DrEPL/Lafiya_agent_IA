@@ -18,6 +18,11 @@ def add_timing(timings: dict[str, float] | None, step: str, started: float) -> d
     return {**(timings or {}), step: elapsed_ms(started)}
 
 
+def step_key(step: str, index: int) -> str:
+    """Nom d'une étape répétée : « retrieve », puis « retrieve_1 », « retrieve_2 »..."""
+    return step if index <= 0 else f"{step}_{index}"
+
+
 def retry_logger(wamid: str) -> RetryCallback:
     """Rappel qui journalise chaque nouvelle tentative d'un appel externe (§5.5)."""
 

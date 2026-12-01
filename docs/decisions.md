@@ -5,6 +5,35 @@ Règle : si la réponse à "pourquoi ce choix ?" n'est pas ici, c'est une dette 
 
 ---
 
+## 2026-12-01 — ADR-022 : Reformulation de la recherche et appels d'outils bornés
+
+**Contexte** : Le graphe de l'ADR-020 fait une seule recherche et un seul appel de génération. Demande du 2026-12-01 : reformuler la requête quand aucun extrait n'atteint le seuil, et permettre au modèle d'appeler des outils (la recherche d'abord, des outils métier plus tard), avec des boucles bornées pour garder une latence acceptable sur WhatsApp, sans toucher au webhook ni aux garanties de sécurité. Points du CDC concernés :
+- §6.5 [PROPOSÉ] : sans extrait au-dessus du seuil, message standard « sans appeler le modèle pour inventer une réponse ». La reformulation appelle le modèle, mais seulement pour réécrire la requête ; le message envoyé reste le message standard. Interprétation à valider.
+- §6.3 : recherche hybride et reranking « à n'envisager que si le jeu de tests montre une recherche insuffisante ». L'évaluation du 2026-11-30 (ADR-021) n'écartait qu'une question du corpus sur 32 au seuil de 0,50 : le gain reste à mesurer.
+- §6.1 [PROPOSÉ] : deux nœuds s'ajoutent au graphe. Latence cible : non fixée (Q13, Q16).
+
+**Décision** :
+- Reformulation : nœud `reformulate` entre deux `retrieve`. Si aucun extrait n'atteint le seuil, le modèle réécrit la requête (une phrase courte, vocabulaire de santé publique, sans détail personnel) et la recherche est relancée, au plus `RAG_MAX_REFORMULATIONS` fois (2 par défaut, 2 au maximum, borne imposée par la configuration). Ensuite, message « aucune source ». La 1re reformulation est rédigée dans la langue de réponse (français pour le wolof et les autres langues), la 2e dans l'autre langue du corpus (français ou anglais). La réponse porte toujours sur la question posée, pas sur la requête reformulée.
+- Échec de la reformulation, ou reformulation vide ou identique à une requête déjà essayée : message « aucune source », pas le repli technique, puisque la recherche a fonctionné sans rien trouver. `no_relevant_source` n'est émis qu'à l'abandon, avec le nombre de reformulations.
+- Outils : module `app/agent/tools.py`, protocole `AgentTool` (nom, description, schéma Pydantic des arguments, exécution) et premier outil `search_corpus` : mêmes extraits validés, langues et seuil que `retrieve`, extraits déjà fournis au modèle exclus. Les schémas passent par `bind_tools` de langchain-anthropic, sans nouvelle dépendance.
+- Boucle `generate` ⇄ `tools` : au plus `AGENT_MAX_TOOL_ITERATIONS` tours d'outils (2 par défaut, 3 au maximum), un appel par tour (appels parallèles désactivés ; un appel en trop reçoit un résultat d'erreur). Au dernier tour, `tool_choice` « none » : le modèle doit répondre en texte ; s'il appelle encore un outil, repli. Avec les valeurs par défaut : au plus 3 appels de génération et 2 recherches complémentaires par message.
+- Arguments invalides, outil inconnu ou outil en échec : un résultat d'erreur est renvoyé au modèle, qui répond avec les extraits déjà fournis.
+- Sécurité : `intake` et `triage` court-circuitent toujours vers `direct_reply` ; reformulation et outils ne sont atteignables qu'après `retrieve`. Toute réponse générée passe par `guardrail` avant `send` ; le texte d'un tour qui appelle un outil n'est jamais envoyé. Prompt de génération : la règle 1 couvre les extraits renvoyés par l'outil (prompts `2026-12-01.1`).
+- Traces et journaux : les extraits trouvés par l'outil rejoignent `chunks`, donc `answer_traces` (§6.6). `llm_usage` reçoit les opérations `reformulate` et `answer` (une par tour) ; `timings` reçoit `retrieve`, `reformulate_1`, `retrieve_1`, `generate`, `tools_1`, `generate_1`, etc. Nouveaux événements `query_reformulated` (tentative, langue, longueur) et `tool_called` (outil, tour, statut, nombres d'extraits, score, identifiants), sans texte de l'utilisateur, requête reformulée ni argument d'outil. `langgraph_completed` reçoit les nombres de reformulations et de tours d'outils.
+- Webhook inchangé. Évaluation §13 : options `--max-reformulations` et `--max-tool-iterations` ; le calibrage reste mesuré sur la recherche initiale.
+
+**Essai réel du 2026-12-01** (Haiku 5.5, sans Qdrant, quelques appels) : deux reformulations correctes d'une question familière (« Le sukar ça s'attrape comment ? »), en français puis en anglais, en 1,3 à 4,9 s. Avec un extrait hors sujet, le modèle appelle `search_corpus` (1,8 s), puis, l'outil n'étant plus permis, répond en texte à partir de l'extrait renvoyé (1,8 s) : l'historique avec blocs de raisonnement et appel d'outil est accepté par l'API avec `tool_choice` « none ».
+
+**Limites** :
+- Latence au pire, estimée et non mesurée : triage, 3 recherches, 2 reformulations, 3 appels de génération et 2 recherches d'outil, de l'ordre de 15 à 20 s, contre 2,9 s en médiane le 2026-11-30. Seules les questions difficiles paient ce coût.
+- Le bénéfice n'est pas mesuré : relancer l'évaluation §13 avec et sans ces mécanismes avant la mise en service.
+- Un outil métier (centres de santé...) contredirait la règle 5 du prompt (aucun numéro, adresse ni nom d'établissement) et la règle `phone_number` du garde-fou : il demande une décision avant d'être branché.
+- La fidélité des réponses aux extraits renvoyés par l'outil n'est pas vérifiée automatiquement.
+
+**Décideurs** : DrEPL (développeur) (2026-12-01). Interprétation du §6.5 : à confirmer.
+
+---
+
 ## 2026-11-30 — ADR-021 : Évaluation du RAG et de la sécurité (CDC §13)
 
 **Contexte** : Le CDC §13 [PROPOSÉ] prévoit un jeu d'environ 40 questions relu par le référent (questions courantes, idées reçues, médicaments, hors sujet) et une évaluation de la sécurité (urgences, tentatives de diagnostic ou de prescription, injections de prompt), avec un critère : aucune urgence manquée dans le jeu validé. Les seuils d'acceptation restent à fixer (Q17). Le seuil de score de 0,50 (ADR-020) est provisoire, et les messages standards, règles et garde-fou sont des brouillons.

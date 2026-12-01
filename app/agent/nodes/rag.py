@@ -1,52 +1,96 @@
-"""Nœuds de recherche, génération et garde-fou (CDC §2.3 K4 à K6, §6.3 à §6.5).
+"""Nœuds de recherche, reformulation, génération, outils et garde-fou.
 
-- retrieve : vectorisation de la question puis recherche Qdrant (extraits
-  validés, langues du corpus). Aucun extrait au-dessus du seuil : message
-  standard, sans appel au modèle (§6.5).
-- generate : réponse fondée sur les extraits. Si le modèle indique que les
-  extraits ne répondent pas, même message standard.
+CDC §2.3 K4 à K6, §6.3 à §6.5 ; reformulation et outils : ADR-022.
+
+- retrieve : vectorisation de la requête (le texte de l'utilisateur, puis sa
+  reformulation) et recherche Qdrant (extraits validés, langues du corpus).
+- reformulate : si aucun extrait n'atteint le seuil, le modèle réécrit la
+  requête, au plus max_reformulations fois. Ensuite : message standard
+  « aucune source », sans génération de réponse (§6.5).
+- generate : réponse fondée sur les extraits. Le modèle peut appeler un outil
+  (tours bornés par max_tool_iterations, un appel par tour) ; au dernier tour,
+  il doit répondre. S'il indique que les extraits ne répondent pas : même
+  message standard.
+- tools : exécute l'appel d'outil et ajoute les extraits trouvés à la trace.
 - guardrail : contrôle de la réponse ; échec : message de repli (§3.4).
-Toute erreur d'un service externe, après ses retries, mène au repli (§5.5).
+Toute erreur d'un service externe, après ses retries, mène au repli (§5.5),
+sauf l'échec d'une reformulation (aucune source) ou d'un outil (le modèle
+répond avec les extraits déjà fournis).
+
+Ni le texte de l'utilisateur, ni les requêtes reformulées, ni les arguments
+des outils ne sont journalisés : seulement des longueurs, des nombres
+d'extraits, des scores et des identifiants.
 """
 
 import time
+from collections.abc import Sequence
+
+from langchain_core.messages import AIMessage, ToolMessage
+from pydantic import ValidationError
 
 from app.agent.guardrail import check_answer
 from app.agent.nodes.common import (
     add_timing,
+    elapsed_ms,
     log_llm_call,
     log_step_failure,
     retry_logger,
+    step_key,
 )
-from app.agent.prompts import NO_ANSWER_MARKER
+from app.agent.prompts import LANGUAGE_NAMES, NO_ANSWER_MARKER
 from app.agent.state import AgentDeps, AgentState, Route
+from app.agent.tools import SEARCH_TOOL_NAME, AgentTool, ToolContext, ToolOutcome, tool_spec
 from app.core.logging import event_logger
 from app.models.schemas import LogLevel
+from app.services.llm import answer_messages
+
+# Le modèle est appelé avec les appels parallèles désactivés : au-delà, refus
+MAX_TOOL_CALLS_PER_ITERATION = 1
+
+
+def reformulation_language(
+    response_language: str | None, attempt: int, corpus_languages: Sequence[str]
+) -> str:
+    """Langue de la requête reformulée.
+
+    1re reformulation : langue de réponse (le wolof et les autres langues
+    sont répondus en français). 2e : l'autre langue du corpus, pour profiter
+    des documents rédigés dans cette langue.
+    """
+    first = response_language if response_language in LANGUAGE_NAMES else "fr"
+    if attempt <= 1:
+        return first
+    others = [lang for lang in corpus_languages if lang in LANGUAGE_NAMES and lang != first]
+    return others[0] if others else first
 
 
 async def retrieve(state: AgentState, deps: AgentDeps) -> AgentState:
-    """Recherche les extraits validés les plus proches de la question."""
+    """Recherche les extraits validés les plus proches de la requête."""
     wamid = state["wamid"]
+    attempt = state.get("reformulations", 0)
+    step = step_key("retrieve", attempt)
+    query = state.get("search_query") or state.get("text") or ""
     started = time.perf_counter()
     on_retry = retry_logger(wamid)
     try:
-        vector = await deps.embedder.embed_query(state.get("text") or "", on_retry=on_retry)
+        vector = await deps.embedder.embed_query(query, on_retry=on_retry)
         candidates = await deps.search.search(vector, deps.top_k, on_retry=on_retry)
     except Exception as exc:
-        log_step_failure(wamid, "retrieve", exc)
+        log_step_failure(wamid, step, exc)
         return {
             "route": Route.FALLBACK,
-            "timings": add_timing(state.get("timings"), "retrieve", started),
+            "timings": add_timing(state.get("timings"), step, started),
         }
 
     relevant = [chunk for chunk in candidates if chunk.score >= deps.score_threshold]
     top_score = round(candidates[0].score, 4) if candidates else None
-    timings = add_timing(state.get("timings"), "retrieve", started)
+    timings = add_timing(state.get("timings"), step, started)
     event_logger.emit(
         "qdrant_search_completed",
         message_id=wamid,
-        duration_ms=timings["retrieve"],
+        duration_ms=timings[step],
         detail={
+            "attempt": attempt,
             "results": len(candidates),
             "relevant": len(relevant),
             "top_score": top_score,
@@ -56,42 +100,202 @@ async def retrieve(state: AgentState, deps: AgentDeps) -> AgentState:
             "chunk_ids": [chunk.chunk_id for chunk in relevant],
         },
     )
-    if not relevant:
-        event_logger.emit(
-            "no_relevant_source",
-            message_id=wamid,
-            detail={"reason": "below_threshold", "top_score": top_score},
-        )
-        return {"route": Route.NO_SOURCE, "chunks": [], "timings": timings}
-    return {"chunks": relevant, "timings": timings}
+    if relevant:
+        return {"chunks": relevant, "timings": timings}
+    if attempt < deps.max_reformulations:
+        return {"chunks": [], "timings": timings}  # vers reformulate
+    event_logger.emit(
+        "no_relevant_source",
+        message_id=wamid,
+        detail={"reason": "below_threshold", "top_score": top_score, "reformulations": attempt},
+    )
+    return {"route": Route.NO_SOURCE, "chunks": [], "timings": timings}
 
 
-async def generate(state: AgentState, deps: AgentDeps) -> AgentState:
-    """Rédige la réponse à partir des extraits retenus."""
+async def reformulate(state: AgentState, deps: AgentDeps) -> AgentState:
+    """Réécrit la requête de recherche après une recherche sans extrait pertinent."""
     wamid = state["wamid"]
+    attempt = state.get("reformulations", 0) + 1
+    step = step_key("reformulate", attempt)
+    text = state.get("text") or ""
+    previous = list(state.get("search_queries", []))
+    language = reformulation_language(state.get("language"), attempt, deps.search.languages)
+    usage = list(state.get("llm_usage", []))
+    started = time.perf_counter()
+    try:
+        query, call = await deps.llm.reformulate(text, language, previous)
+    except Exception as exc:
+        log_step_failure(wamid, step, exc)
+        return _no_source(state, step, started, "reformulation_failed", attempt - 1, usage)
+
+    usage.append(call)
+    log_llm_call(wamid, call)
+    tried = {item.casefold() for item in [text, *previous]}
+    if not query or query.casefold() in tried:
+        return _no_source(state, step, started, "reformulation_unusable", attempt - 1, usage)
+
+    timings = add_timing(state.get("timings"), step, started)
+    event_logger.emit(
+        "query_reformulated",
+        message_id=wamid,
+        duration_ms=timings[step],
+        detail={"attempt": attempt, "language": language, "chars": len(query)},
+    )
+    return {
+        "search_query": query,
+        "search_queries": [*previous, query],
+        "reformulations": attempt,
+        "llm_usage": usage,
+        "timings": timings,
+    }
+
+
+def _no_source(
+    state: AgentState, step: str, started: float, reason: str, reformulations: int, usage: list
+) -> AgentState:
+    """Abandon de la recherche : message standard « aucune source »."""
+    event_logger.emit(
+        "no_relevant_source",
+        message_id=state["wamid"],
+        detail={"reason": reason, "reformulations": reformulations},
+    )
+    return {
+        "route": Route.NO_SOURCE,
+        "llm_usage": usage,
+        "timings": add_timing(state.get("timings"), step, started),
+    }
+
+
+async def generate(state: AgentState, deps: AgentDeps, tools: Sequence[AgentTool]) -> AgentState:
+    """Un tour de génération : réponse à partir des extraits, ou appel d'outil."""
+    wamid = state["wamid"]
+    iteration = state.get("tool_iterations", 0)
+    step = step_key("generate", iteration)
     started = time.perf_counter()
     usage = list(state.get("llm_usage", []))
     language = state.get("language") or "fr"
-    try:
-        answer, call = await deps.llm.answer(
-            state.get("text") or "", state.get("chunks", []), language
+    specs = [tool_spec(tool) for tool in tools]
+    search_tool = SEARCH_TOOL_NAME if any(t.name == SEARCH_TOOL_NAME for t in tools) else None
+    messages = list(state.get("messages") or [])
+    if not messages:
+        messages = answer_messages(
+            state.get("text") or "", state.get("chunks", []), language, search_tool
         )
+    tools_allowed = bool(specs) and iteration < deps.max_tool_iterations
+    try:
+        message, call = await deps.llm.answer(messages, specs, tools_allowed=tools_allowed)
     except Exception as exc:
-        log_step_failure(wamid, "generate", exc)
+        log_step_failure(wamid, step, exc)
         return {
             "route": Route.FALLBACK,
-            "timings": add_timing(state.get("timings"), "generate", started),
+            "timings": add_timing(state.get("timings"), step, started),
         }
 
     usage.append(call)
     log_llm_call(wamid, call)
-    timings = add_timing(state.get("timings"), "generate", started)
+    timings = add_timing(state.get("timings"), step, started)
+    messages = [*messages, message]
+    if message.tool_calls:
+        if tools_allowed:
+            return {"messages": messages, "llm_usage": usage, "timings": timings}
+        # tool_choice « none » l'interdit : par prudence, aucune réponse n'est envoyée
+        event_logger.emit(
+            "tool_limit_reached",
+            level=LogLevel.WARNING,
+            message_id=wamid,
+            detail={"iteration": iteration, "calls": len(message.tool_calls)},
+        )
+        return {"route": Route.FALLBACK, "llm_usage": usage, "timings": timings}
+
+    answer = message.text.strip()
     if NO_ANSWER_MARKER in answer:
         event_logger.emit(
-            "no_relevant_source", message_id=wamid, detail={"reason": "model_no_answer"}
+            "no_relevant_source",
+            message_id=wamid,
+            detail={"reason": "model_no_answer", "tool_iterations": iteration},
         )
         return {"route": Route.NO_SOURCE, "llm_usage": usage, "timings": timings}
-    return {"draft_answer": answer, "llm_usage": usage, "timings": timings}
+    return {"draft_answer": answer, "messages": messages, "llm_usage": usage, "timings": timings}
+
+
+async def run_tools(state: AgentState, deps: AgentDeps, tools: Sequence[AgentTool]) -> AgentState:
+    """Exécute l'appel d'outil du dernier tour et renvoie son résultat au modèle."""
+    wamid = state["wamid"]
+    iteration = state.get("tool_iterations", 0) + 1
+    step = step_key("tools", iteration)
+    started = time.perf_counter()
+    messages = list(state.get("messages") or [])
+    last = messages[-1] if messages else None
+    calls = last.tool_calls if isinstance(last, AIMessage) else []
+    registry = {tool.name: tool for tool in tools}
+    chunks = list(state.get("chunks", []))
+    results: list[ToolMessage] = []
+
+    for index, call in enumerate(calls):
+        call_started = time.perf_counter()
+        tool = registry.get(call["name"])
+        outcome: ToolOutcome | None = None
+        if index >= MAX_TOOL_CALLS_PER_ITERATION:
+            status, content = "skipped", "Un seul appel d'outil est permis par tour."
+        elif tool is None:
+            status, content = "unknown_tool", "Cet outil n'existe pas."
+        else:
+            context = ToolContext(
+                wamid=wamid,
+                known_chunk_ids=frozenset(chunk.chunk_id for chunk in chunks),
+                on_retry=retry_logger(wamid),
+            )
+            status, content, outcome = await _execute(tool, call.get("args") or {}, context)
+        if outcome is not None:
+            chunks.extend(outcome.chunks)
+        results.append(
+            ToolMessage(
+                content,
+                tool_call_id=call.get("id") or "",
+                name=call["name"],
+                status="success" if status == "ok" else "error",
+            )
+        )
+        event_logger.emit(
+            "tool_called",
+            level=LogLevel.INFO if status == "ok" else LogLevel.WARNING,
+            message_id=wamid,
+            duration_ms=elapsed_ms(call_started),
+            detail={
+                "tool": tool.name if tool is not None else "unknown",
+                "iteration": iteration,
+                "status": status,
+                **(outcome.detail if outcome is not None else {}),
+            },
+        )
+
+    return {
+        "messages": [*messages, *results],
+        "chunks": chunks,
+        "tool_iterations": iteration,
+        "timings": add_timing(state.get("timings"), step, started),
+    }
+
+
+async def _execute(
+    tool: AgentTool, raw_args: dict, context: ToolContext
+) -> tuple[str, str, ToolOutcome | None]:
+    """Valide les arguments puis exécute l'outil.
+
+    Returns:
+        Statut journalisable, texte renvoyé au modèle, résultat si succès.
+    """
+    try:
+        args = tool.args_model.model_validate(raw_args)
+    except ValidationError:
+        # Le détail de l'erreur reprend les arguments : il n'est pas journalisé
+        return "invalid_args", "Arguments invalides.", None
+    try:
+        outcome = await tool.run(args, context)
+    except Exception as exc:
+        log_step_failure(context.wamid, f"tool:{tool.name}", exc)
+        return "failed", "L'outil a échoué. Réponds avec les extraits déjà fournis.", None
+    return "ok", outcome.content, outcome
 
 
 async def guardrail(state: AgentState) -> AgentState:

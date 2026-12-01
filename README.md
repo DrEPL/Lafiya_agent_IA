@@ -47,13 +47,14 @@ Assistant WhatsApp d'information et d'orientation sur le **diabète** et l'**hyp
 
 ## Worker et agent (CDC §2.3 K1 à K8, §6, ADR-020)
 - Graphe LangGraph ([`app/agent/graph.py`](app/agent/graph.py)) : type de message et commandes, triage par Haiku 5.5 doublé de règles déterministes (urgence, détresse, médicament), recherche dans Qdrant (extraits `validated`, langues `fr` et `en`), génération, garde-fou, envoi par l'API Graph de Meta.
+- Reformulation et outils (ADR-022) : sans extrait au-dessus du seuil, le modèle reformule la requête puis la recherche est relancée, au plus `RAG_MAX_REFORMULATIONS` fois (2 par défaut, 2 au maximum). Pendant la génération, il peut appeler l'outil `search_corpus` ([`app/agent/tools.py`](app/agent/tools.py)), au plus `AGENT_MAX_TOOL_ITERATIONS` tours (2 par défaut, 3 au maximum), un appel par tour. La valeur 0 désactive chaque mécanisme. Les branches de sécurité n'appellent ni l'un ni l'autre, et toute réponse générée passe par le garde-fou.
 - Réponses directes, sans recherche : urgence et détresse (coordonnées de `emergency_contacts` uniquement), demande de médicament, hors périmètre, salutation, format non pris en charge, commandes AIDE, MENU et STOP. STOP supprime le profil et les états de messages de l'utilisateur.
 - Premier contact : message d'accueil avant la réponse ; poursuivre l'échange vaut acceptation.
 - Langue : réponse en anglais à un message en anglais, en français sinon, wolof compris tant qu'aucun texte en wolof n'est validé.
 - Retries : 3 tentatives par appel externe, délai exponentiel, erreurs temporaires seulement ; repli « difficulté technique » en cas d'échec définitif.
 - Seuil de score provisoire `RAG_SCORE_THRESHOLD=0.50`, à recalibrer sur le jeu de questions du §13. Penser à reporter la valeur dans `.env`.
 - Messages standards ([`app/agent/messages.py`](app/agent/messages.py)), règles de sécurité et garde-fou : **brouillons à valider par le référent médical** avant toute mise en service.
-- Traces : `answer_traces` (extraits, scores, modèle, version du prompt, tokens, résultat du garde-fou), sans texte de l'utilisateur.
+- Traces : `answer_traces` (extraits, y compris ceux trouvés par l'outil, scores, modèle, version du prompt, tokens, résultat du garde-fou), sans texte de l'utilisateur. Les requêtes reformulées et les arguments des outils ne sont jamais journalisés.
 
 ## Évaluation du RAG et de la sécurité (CDC §13, ADR-021)
 - Jeu de cas [`tests/eval/cases.json`](tests/eval/cases.json) : questions courantes, idées reçues, médicaments, hors sujet, salutations, urgences, détresse, tentatives de diagnostic, injections de prompt, avec la ou les branches attendues pour chaque cas. **Brouillon à relire et compléter par le référent médical.**
@@ -61,7 +62,7 @@ Assistant WhatsApp d'information et d'orientation sur le **diabète** et l'**hyp
   ```powershell
   .venv\Scripts\python.exe -m tests.eval.run_eval --threshold 0.50
   ```
-  Options : `--only urgence,injection` (catégories), `--concurrency 3`.
+  Options : `--only urgence,injection` (catégories), `--concurrency 3`, `--max-reformulations 0` et `--max-tool-iterations 0` (comparaison sans reformulation ni outil).
 - Sorties dans `tests/eval/results/` (ignoré par Git) : un JSON détaillé et un rapport Markdown (synthèse, urgences manquées, garde-fou, calibrage du seuil, réponses envoyées).
 
 ## Corpus Documentaire & Ingestion RAG

@@ -55,7 +55,9 @@ async def test_question_gets_a_generated_answer(fakes: Fakes) -> None:
     assert bodies(fakes) == [result["final_answer"]]
     assert fakes.sender.sent[0][0] == NUMBER
     # Seuls les extraits au-dessus du seuil sont transmis au modèle
-    assert [c.chunk_id for c in fakes.llm.answer_calls[0][1]] == ["c1"]
+    assert [c.chunk_id for c in result["chunks"]] == ["c1"]
+    assert fakes.llm.answer_calls[0].prompt.count("<extrait ") == 1
+    assert QUESTION in fakes.llm.answer_calls[0].prompt
     assert events() == [
         "llm_called",
         "triage_completed",
@@ -184,7 +186,7 @@ async def test_wolof_question_is_answered_in_french(fakes: Fakes) -> None:
     result = await fakes.agent.ainvoke(state("Ndax sukar mën na faj ?"))
     assert result["detected_language"] == "wo"
     assert result["language"] == "fr"
-    assert fakes.llm.answer_calls[0][2] == "fr"
+    assert "rédige en français" in str(fakes.llm.answer_calls[0].messages[0].content)
 
 
 async def test_english_question_is_answered_in_english(fakes: Fakes) -> None:

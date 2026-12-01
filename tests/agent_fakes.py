@@ -1,9 +1,14 @@
 """Faux services de l'agent et du worker : LLM, embedding, Qdrant, envoi, MongoDB."""
 
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
+
+from langchain_core.messages import AIMessage, BaseMessage
 
 from app.agent.graph import Agent, build_agent
 from app.agent.state import AgentDeps
+from app.agent.tools import SEARCH_TOOL_NAME
 from app.models.schemas import MessageState
 from app.services.llm import LlmUsage, TriageResult
 from app.services.qdrant import RetrievedChunk
@@ -43,14 +48,47 @@ def chunk(chunk_id: str = "c1", score: float = 0.8) -> RetrievedChunk:
     )
 
 
+def tool_call(
+    query: str = "facteurs de risque du diabète",
+    name: str = SEARCH_TOOL_NAME,
+    call_id: str = "toolu_1",
+) -> dict[str, Any]:
+    return {"name": name, "args": {"query": query}, "id": call_id, "type": "tool_call"}
+
+
+def tool_turn(*calls: dict[str, Any]) -> AIMessage:
+    """Tour du modèle qui appelle un ou plusieurs outils."""
+    return AIMessage(content="", tool_calls=list(calls or [tool_call()]))
+
+
+@dataclass
+class AnswerCall:
+    messages: list[BaseMessage]
+    tool_names: list[str]
+    tools_allowed: bool
+
+    @property
+    def prompt(self) -> str:
+        """Message utilisateur initial : extraits et question."""
+        return str(self.messages[1].content)
+
+
 class FakeLlm:
     model = "fake-model"
 
     def __init__(self) -> None:
         self.triage_value: TriageResult | Exception = triage_result()
+        # Réponse finale, utilisée quand answer_script est vide
         self.answer_value: str | Exception = ANSWER
+        # Tours successifs de génération (réponse, appel d'outil ou erreur)
+        self.answer_script: list[str | AIMessage | Exception] = []
+        # Modèle qui appelle l'outil de recherche à chaque tour permis
+        self.call_tool_when_allowed = False
+        # Reformulations successives ; au-delà : « requête reformulée N »
+        self.reformulate_values: list[str | Exception] = []
         self.triage_calls: list[str] = []
-        self.answer_calls: list[tuple[str, list[RetrievedChunk], str]] = []
+        self.reformulate_calls: list[tuple[str, str, list[str]]] = []
+        self.answer_calls: list[AnswerCall] = []
 
     async def triage(self, text: str) -> tuple[TriageResult, LlmUsage]:
         self.triage_calls.append(text)
@@ -58,13 +96,41 @@ class FakeLlm:
             raise self.triage_value
         return self.triage_value, LlmUsage("triage", self.model, 100, 20, 5.0)
 
-    async def answer(
-        self, question: str, chunks: list[RetrievedChunk], language: str
+    async def reformulate(
+        self, text: str, language: str, previous_queries: list[str]
     ) -> tuple[str, LlmUsage]:
-        self.answer_calls.append((question, chunks, language))
-        if isinstance(self.answer_value, Exception):
-            raise self.answer_value
-        return self.answer_value, LlmUsage("answer", self.model, 500, 80, 9.0)
+        self.reformulate_calls.append((text, language, list(previous_queries)))
+        index = len(self.reformulate_calls) - 1
+        value = (
+            self.reformulate_values[index]
+            if index < len(self.reformulate_values)
+            else f"requête reformulée {index + 1}"
+        )
+        if isinstance(value, Exception):
+            raise value
+        return value, LlmUsage("reformulate", self.model, 80, 15, 4.0)
+
+    async def answer(
+        self,
+        messages: list[BaseMessage],
+        tools: Sequence[Mapping[str, Any]] = (),
+        *,
+        tools_allowed: bool = False,
+    ) -> tuple[AIMessage, LlmUsage]:
+        self.answer_calls.append(
+            AnswerCall(list(messages), [str(t["name"]) for t in tools], tools_allowed)
+        )
+        value: str | AIMessage | Exception
+        if self.answer_script:
+            value = self.answer_script.pop(0)
+        elif self.call_tool_when_allowed and tools_allowed:
+            value = tool_turn(tool_call(call_id=f"toolu_{len(self.answer_calls)}"))
+        else:
+            value = self.answer_value
+        if isinstance(value, Exception):
+            raise value
+        message = value if isinstance(value, AIMessage) else AIMessage(content=value)
+        return message, LlmUsage("answer", self.model, 500, 80, 9.0)
 
 
 class FakeEmbedder:
@@ -72,10 +138,15 @@ class FakeEmbedder:
 
     def __init__(self) -> None:
         self.error: Exception | None = None
+        self.fail_from: int | None = None  # index du premier appel en échec
+        self.queries: list[str] = []
 
     async def embed_query(self, text: str, *, on_retry: RetryCallback | None = None) -> list[float]:
         if self.error is not None:
             raise self.error
+        if self.fail_from is not None and len(self.queries) >= self.fail_from:
+            raise ConnectionError("voyage")
+        self.queries.append(text)
         return [0.1, 0.2]
 
 
@@ -83,11 +154,16 @@ class FakeSearch:
     def __init__(self) -> None:
         self.languages = ["fr", "en"]
         self.results: list[RetrievedChunk] = [chunk("c1", 0.8), chunk("c2", 0.5)]
+        # Résultats des recherches successives ; au-delà : self.results
+        self.script: list[list[RetrievedChunk]] = []
+        self.calls = 0
 
     async def search(
         self, vector: list[float], limit: int, *, on_retry: RetryCallback | None = None
     ) -> list[RetrievedChunk]:
-        return self.results[:limit]
+        self.calls += 1
+        results = self.script.pop(0) if self.script else self.results
+        return results[:limit]
 
 
 class FakeSender:
@@ -167,7 +243,9 @@ class FakeStore:
 class Fakes:
     """Ensemble des faux services et graphe compilé avec eux."""
 
-    def __init__(self, threshold: float = 0.6) -> None:
+    def __init__(
+        self, threshold: float = 0.6, max_reformulations: int = 2, max_tool_iterations: int = 2
+    ) -> None:
         self.llm = FakeLlm()
         self.embedder = FakeEmbedder()
         self.search = FakeSearch()
@@ -182,5 +260,7 @@ class Fakes:
                 store=self.store,
                 top_k=4,
                 score_threshold=threshold,
+                max_reformulations=max_reformulations,
+                max_tool_iterations=max_tool_iterations,
             )
         )
