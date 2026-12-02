@@ -67,7 +67,7 @@ def _extract_with_pypdf(pdf_path: Path) -> str:
     return "\n\n".join(pages)
 
 
-def _build_source_url(entry: PdfSourceEntry) -> str:
+def build_source_url(entry: PdfSourceEntry) -> str:
     """Reconstruit l'URL canonique IRIS depuis le handle ou l'URL directe."""
     if entry.direct_url:
         return entry.direct_url
@@ -88,7 +88,7 @@ def extract_pdf(entry: PdfSourceEntry) -> ExtractedDocument | None:
         logger.warning("PDF introuvable : %s — ignoré", entry.filename)
         return None
 
-    source_url = _build_source_url(entry)
+    source_url = build_source_url(entry)
 
     # Tentative 1 : pdfplumber
     try:

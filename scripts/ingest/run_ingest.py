@@ -49,7 +49,12 @@ from scripts.ingest.chunker import (  # noqa: E402
     chunk_pdf_documents,
 )
 from scripts.ingest.embedder import embed_chunks, get_embedding_model  # noqa: E402
-from scripts.ingest.pdf_extractor import ExtractedDocument, extract_all_pdfs  # noqa: E402
+from scripts.ingest.language import detect_language  # noqa: E402
+from scripts.ingest.pdf_extractor import (  # noqa: E402
+    ExtractedDocument,
+    build_source_url,
+    extract_all_pdfs,
+)
 from scripts.ingest.scraper import ScrapedDocument, scrape_sources  # noqa: E402
 from scripts.ingest.sources import PDF_SOURCES, SOURCES  # noqa: E402
 from scripts.ingest.tracking import (  # noqa: E402
@@ -76,14 +81,31 @@ EXTRACTED_DOCS_PATH = PROJECT_ROOT / "scripts" / "ingest" / "extracted_docs.json
 
 
 def _load_scraped_docs() -> list[ScrapedDocument]:
-    """Charge scraped_docs.json depuis le disque."""
+    """Charge scraped_docs.json depuis le disque.
+
+    Le catalogue fait foi : une source retirée n'est pas réintroduite par le
+    cache, et le titre, le thème et la langue viennent du catalogue (ADR-023).
+    """
     if not SCRAPED_DOCS_PATH.exists():
         logger.error("Fichier introuvable : %s — lancez sans --skip-scrape", SCRAPED_DOCS_PATH)
         sys.exit(1)
     raw = json.loads(SCRAPED_DOCS_PATH.read_text(encoding="utf-8"))
-    catalog_urls = {s.url for s in SOURCES}
-    # Le catalogue fait foi : une source retirée n'est pas réintroduite par le cache
-    return [ScrapedDocument(**d) for d in raw if d["url"] in catalog_urls]
+    catalog = {s.url: s for s in SOURCES}
+    docs: list[ScrapedDocument] = []
+    for item in raw:
+        entry = catalog.get(item["url"])
+        if entry is None:
+            continue
+        doc = ScrapedDocument(**item)
+        docs.append(
+            dataclasses.replace(
+                doc,
+                topic=entry.topic,
+                language=entry.language,
+                title=entry.forced_title or doc.title,
+            )
+        )
+    return docs
 
 
 def _save_scraped_docs(docs: list[ScrapedDocument]) -> None:
@@ -103,14 +125,59 @@ def _save_extracted_docs(docs: list[ExtractedDocument]) -> None:
 
 
 def _load_extracted_docs() -> list[ExtractedDocument]:
-    """Charge extracted_docs.json depuis le disque."""
+    """Charge extracted_docs.json depuis le disque.
+
+    Le catalogue fait foi : un PDF retiré n'est pas réintroduit par le cache, le
+    titre, le thème et la langue viennent du catalogue, et une entrée dont le
+    handle a changé est ignorée, son texte étant celui de l'ancien fichier (ADR-023).
+    """
     if not EXTRACTED_DOCS_PATH.exists():
         logger.error("Fichier introuvable : %s — lancez sans --skip-extract", EXTRACTED_DOCS_PATH)
         sys.exit(1)
     raw = json.loads(EXTRACTED_DOCS_PATH.read_text(encoding="utf-8"))
-    catalog_files = {p.filename for p in PDF_SOURCES}
-    # Le catalogue fait foi : un PDF retiré n'est pas réintroduit par le cache
-    return [ExtractedDocument(**d) for d in raw if d["filename"] in catalog_files]
+    catalog = {p.filename: p for p in PDF_SOURCES}
+    docs: list[ExtractedDocument] = []
+    for item in raw:
+        entry = catalog.get(item["filename"])
+        if entry is None:
+            continue
+        doc = ExtractedDocument(**item)
+        if doc.source_url != build_source_url(entry):
+            logger.warning(
+                "Cache périmé pour %s (source modifiée) : relancer sans --skip-extract",
+                doc.filename,
+            )
+            continue
+        docs.append(
+            dataclasses.replace(
+                doc, title=entry.description, topic=entry.topic, language=entry.language
+            )
+        )
+    return docs
+
+
+def _keep_declared_language[D: (ScrapedDocument, ExtractedDocument)](
+    docs: list[D], report: RunReport
+) -> list[D]:
+    """Écarte les documents dont la langue détectée diffère de la langue déclarée.
+
+    Un tel écart révèle une erreur de source (ADR-023) : le document n'est ni
+    découpé ni indexé, et l'écart est consigné dans le rapport d'exécution.
+    """
+    kept: list[D] = []
+    for doc in docs:
+        detected = detect_language(doc.text)
+        if detected is not None and detected != doc.language:
+            key = doc.url if isinstance(doc, ScrapedDocument) else doc.filename
+            logger.error(
+                "Langue détectée %s au lieu de %s : %s écarté", detected, doc.language, key
+            )
+            report.failures.append(
+                f"{key} : langue détectée {detected}, déclarée {doc.language} (non indexé)"
+            )
+            continue
+        kept.append(doc)
+    return kept
 
 
 # ------------------------------------------------------------------ Main
@@ -223,6 +290,7 @@ def main() -> None:
             report.failures.extend(
                 f"{s.url} : page non récupérée" for s in SOURCES if s.url not in scraped_urls
             )
+            web_docs = _keep_declared_language(web_docs, report)
 
             if web_docs:
                 logger.info("\n--- Étape 2a : Chunking web ---")
@@ -248,6 +316,7 @@ def main() -> None:
                 for p in PDF_SOURCES
                 if p.filename not in extracted_files
             )
+            pdf_docs = _keep_declared_language(pdf_docs, report)
 
             if pdf_docs:
                 logger.info("\n--- Étape 2b : Chunking PDF ---")

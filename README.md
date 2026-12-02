@@ -67,7 +67,7 @@ Assistant WhatsApp d'information et d'orientation sur le **diabète** et l'**hyp
 
 ## Corpus Documentaire & Ingestion RAG
 - **11 fiches Web officielles** (OMS, OMS AFRO, IDF) converties en Markdown individuel dans [`data/sources_markdown/`](data/sources_markdown/). Les 4 fiches IDF sont hors de la liste du CDC §7.2 ; leur maintien est acté par ADR-017.
-- **26 guides cliniques complets en PDF** issus de l'OMS et d'OMS AFRO dans [`data/pdf/`](data/pdf/) (modules HEARTS, WHO PEN, lignes directrices hypertension, diabète, nutrition, sel, activité physique, obésité).
+- **24 guides cliniques complets en PDF** issus de l'OMS et d'OMS AFRO dans [`data/pdf/`](data/pdf/) (modules HEARTS, WHO PEN, lignes directrices hypertension, diabète, nutrition, sel, activité physique, obésité) : 8 en français, 16 en anglais. Le 2026-12-01, 12 PDF qui contenaient un autre document que celui annoncé ont été retirés et 10 remplacés (ADR-023).
 - Collecte intégrale du corpus (scraping des pages Web et téléchargement des PDF) :
   ```powershell
   .venv\Scripts\python.exe scripts/ingest/scraper.py
@@ -77,9 +77,10 @@ Assistant WhatsApp d'information et d'orientation sur le **diabète** et l'**hyp
   .venv\Scripts\python.exe -m scripts.ingest.run_ingest --skip-scrape
   ```
   Options : `--web-only`, `--pdf-only`, `--skip-scrape`, `--skip-extract`, `--dry-run`. Chaque exécution remplace les anciens chunks des documents traités (ADR-014).
+- Contrôles de source (ADR-023) : le scraper ne télécharge que la version IRIS dans la langue déclarée au catalogue et journalise le titre IRIS ; l'ingestion écarte un document dont la langue détectée diffère de la langue déclarée. Avec `--skip-*`, titre, thème et langue viennent du catalogue, pas du cache. Ces contrôles ne remplacent pas la relecture du contenu par le référent médical.
 - Traçabilité dans MongoDB (ADR-013) : rapport d'exécution dans `ingestion_runs`, un document par source dans `source_documents`, événements `document_ingested` / `document_failed` dans `logs`. MongoDB doit être joignable, sauf en `--dry-run`.
 - `scraped_docs.json` et `extracted_docs.json` sont des caches du texte extrait, utilisés par les options `--skip-*`. Ce ne sont pas des journaux.
-- Validation médicale : le statut de chaque document est stocké dans `source_documents` (`pending` à la création ou quand le contenu change, `validated` ou `rejected` par le référent médical). Seuls les chunks `validated` sont destinés à être interrogés. Un changement de statut n'atteint Qdrant qu'à l'ingestion suivante (ADR-006, ADR-013). État au 2026-11-23 : 37 documents `validated` par le référent médical, 3 `rejected` (ADR-015).
+- Validation médicale : le statut de chaque document est stocké dans `source_documents` (`pending` à la création ou quand le contenu change, `validated` ou `rejected` par le référent médical). Seuls les chunks `validated` sont destinés à être interrogés. Un changement de statut n'atteint Qdrant qu'à l'ingestion suivante (ADR-006, ADR-013). État au 2026-12-02, sur le nouveau cluster Atlas : 35 documents `validated` par décision du responsable du projet, dont 10 encore à relire par le référent médical, et 12 `rejected` (ADR-023).
 
 ## Documentation
 - [Journal des Décisions d'Architecture (ADR)](docs/decisions.md)

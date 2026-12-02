@@ -55,6 +55,39 @@ _STRIP_TAGS = {
     "figcaption",
 }
 
+# Suffixes de langue des fichiers IRIS (« 9789240014886-eng.pdf », « ..._fre.pdf »).
+# Tout autre suffixe de 2 ou 3 lettres est pris pour une autre langue (ADR-023).
+_LANGUAGE_SUFFIXES = {"fr": {"fre", "fra", "fr"}, "en": {"eng", "en"}}
+_SUFFIX_PATTERN = re.compile(r"[-_. ]([a-z]{2,3})$")
+
+
+def _file_language(name: str) -> str | None:
+    """Suffixe de langue d'un nom de fichier PDF IRIS, None s'il n'y en a pas."""
+    match = _SUFFIX_PATTERN.search(Path(name.lower()).stem)
+    return match.group(1) if match else None
+
+
+def select_bitstream(bitstreams: list[dict], language: str) -> dict | None:
+    """Choisit le fichier PDF d'un item IRIS dans la langue déclarée au catalogue.
+
+    Un fichier sans suffixe de langue n'est retenu qu'à défaut : sa langue est
+    contrôlée à l'ingestion. Un fichier dans une autre langue n'est jamais
+    retenu : l'item IRIS ne propose alors pas la version voulue.
+    """
+    wanted = _LANGUAGE_SUFFIXES.get(language, {language})
+    unmarked: dict | None = None
+    for bitstream in bitstreams:
+        name = bitstream.get("name", "")
+        if not name.lower().endswith(".pdf"):
+            continue
+        suffix = _file_language(name)
+        if suffix in wanted:
+            return bitstream
+        if suffix is None and unmarked is None:
+            unmarked = bitstream
+    return unmarked
+
+
 _HEADERS = {
     "User-Agent": "Mozilla/5.0 (compatible; LafiyaBot/1.0; +https://github.com/DrEPL/Lafiya_agent_IA)",
     "Accept-Language": "fr-FR,fr;q=0.9,en;q=0.8",
@@ -247,7 +280,13 @@ def download_pdf_sources(
                         continue
 
                     item_uuid = location.strip("/").split("/")[-1]
-                    bundles_url = f"https://iris.who.int/server/api/core/items/{item_uuid}/bundles"
+                    item_url = f"https://iris.who.int/server/api/core/items/{item_uuid}"
+                    metadata = httpx.get(item_url, timeout=20.0).json().get("metadata", {})
+                    iris_title = (metadata.get("dc.title") or [{}])[0].get("value", "")
+                    # Titre IRIS à comparer au catalogue : un handle erroné pointe
+                    # vers un autre document (ADR-015, ADR-023)
+                    logger.info("  Titre IRIS : %s", iris_title)
+                    bundles_url = f"{item_url}/bundles"
                     b_resp = httpx.get(bundles_url, timeout=20.0)
                     bundles = b_resp.json().get("_embedded", {}).get("bundles", [])
 
@@ -262,17 +301,15 @@ def download_pdf_sources(
                                 .get("bitstreams", [])
                             )
 
-                            selected_bs = None
-                            for bs in bitstreams:
-                                name = bs.get("name", "").lower()
-                                if name.endswith(".pdf"):
-                                    if "-fre" in name or "_fre" in name or "french" in name:
-                                        selected_bs = bs
-                                        break
-                                    if selected_bs is None:
-                                        selected_bs = bs
-
-                            if selected_bs:
+                            selected_bs = select_bitstream(bitstreams, entry.language)
+                            if selected_bs is None:
+                                logger.warning(
+                                    "  Aucun PDF en langue %s pour %s : %s",
+                                    entry.language,
+                                    entry.handle,
+                                    [bs.get("name") for bs in bitstreams],
+                                )
+                            else:
                                 dl_url = selected_bs["_links"]["content"]["href"]
                                 dl_resp = httpx.get(dl_url, follow_redirects=True, timeout=180.0)
                                 if dl_resp.status_code == 200 and len(dl_resp.content) > 10000:
