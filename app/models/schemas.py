@@ -6,6 +6,8 @@ Conformité CDC (§8.2) :
 - UserProfile : profil pseudonyme de l'utilisateur (user_hash).
 - HealthFacility & EmergencyContact : répertoires vérifiés de santé et urgences.
 - AnswerTrace : trace technique des réponses (chunks RAG, tokens, timings).
+- ConversationTurn : historique des échanges, pseudonyme, identifiants masqués,
+  archivé et jamais supprimé (ADR-024).
 - SourceDocument : documents du corpus et statut de validation médicale (§7.6).
 - IngestionRun : rapport de chaque exécution du pipeline d'ingestion (§7.5).
 """
@@ -16,7 +18,7 @@ from typing import Annotated
 
 from beanie import Document, Indexed
 from pydantic import Field
-from pymongo import ASCENDING, IndexModel
+from pymongo import ASCENDING, DESCENDING, IndexModel
 
 from app.core.config import get_settings
 
@@ -171,6 +173,52 @@ class AnswerTrace(Document):
 
     class Settings:
         name = "answer_traces"
+
+
+class ConversationRole(StrEnum):
+    USER = "user"
+    ASSISTANT = "assistant"
+
+
+class TurnState(StrEnum):
+    ACTIVE = "active"
+    ARCHIVED = "archived"  # conservé, jamais relu par l'agent
+
+
+class ArchiveReason(StrEnum):
+    STOP = "stop"  # commande STOP de l'utilisateur
+    RETENTION = "retention"  # plus ancien que CONVERSATION_ARCHIVE_DAYS, sur confirmation
+
+
+class ConversationTurn(Document):
+    """Un message de l'échange : reçu de l'utilisateur ou envoyé par Lafiya (CDC §2.5, ADR-024).
+
+    Rattaché au pseudonyme, jamais au numéro ; les numéros de téléphone et
+    adresses e-mail écrits dans le texte sont masqués avant l'écriture. Rien
+    n'est supprimé : la commande STOP, ou au-delà de CONVERSATION_ARCHIVE_DAYS
+    la confirmation d'un administrateur (scripts/archive_conversations.py),
+    passe les messages à l'état « archived », que l'agent ne relit pas. Un
+    document sans champ state, écrit avant l'archivage, est actif.
+    """
+
+    user_hash: str
+    wamid: str  # message reçu auquel le tour se rattache
+    role: ConversationRole
+    text: str
+    message_type: str | None = None  # message reçu : type WhatsApp
+    reply_kind: str | None = None  # message envoyé : "generated" ou message standard
+    language: str | None = None
+    created_at: datetime = Field(default_factory=utcnow)
+    state: TurnState = TurnState.ACTIVE
+    archived_at: datetime | None = None
+    archive_reason: ArchiveReason | None = None
+
+    class Settings:
+        name = "conversation_turns"
+        indexes = [
+            IndexModel([("user_hash", ASCENDING), ("created_at", DESCENDING)]),
+            IndexModel([("created_at", ASCENDING)]),
+        ]
 
 
 class ValidationStatus(StrEnum):

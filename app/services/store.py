@@ -9,22 +9,32 @@
 - answer_traces : une trace par message traité, sans texte de l'utilisateur
   (§6.6).
 - emergency_contacts : seule source des coordonnées d'urgence (§3.3).
-- STOP : suppression du profil et des états de messages de l'utilisateur
-  (§2.1, §10.4).
+- conversation_turns : historique des échanges (§2.5, ADR-024), pseudonyme,
+  numéros et adresses e-mail masqués ; les derniers échanges actifs sont
+  relus comme contexte de l'agent. Rien n'est supprimé : un message archivé
+  reste en base, mais l'agent ne le relit plus.
+- STOP : suppression du profil et des états de messages, archivage de
+  l'historique de l'utilisateur (§2.1, §10.4, ADR-024).
 
 L'interface n'échange que des valeurs simples : la tâche peut ainsi être
 testée sans MongoDB (les documents Beanie exigent une base initialisée).
 """
 
 from dataclasses import asdict, dataclass, field
+from datetime import datetime
 
 from pymongo.errors import DuplicateKeyError
 
+from app.core.security import redact_identifiers
 from app.models.schemas import (
     AnswerTrace,
+    ArchiveReason,
+    ConversationRole,
+    ConversationTurn,
     EmergencyContact,
     InboundMessage,
     MessageState,
+    TurnState,
     UserProfile,
     utcnow,
 )
@@ -33,6 +43,8 @@ from app.models.schemas import (
 FINAL_STATES = frozenset({MessageState.REPLIED, MessageState.IGNORED})
 PROFILE_LANGUAGES = frozenset({"fr", "en", "wo"})
 MAX_EMERGENCY_CONTACTS = 5
+# Messages envoyés qui n'apportent rien au contexte de l'agent
+CONTEXT_EXCLUDED_KINDS = frozenset({"welcome"})
 
 
 @dataclass(frozen=True)
@@ -62,6 +74,26 @@ class TraceRecord:
     input_tokens: int | None = None
     output_tokens: int | None = None
     duration_ms: float | None = None
+
+
+@dataclass(frozen=True)
+class HistoryTurn:
+    """Un message de l'échange précédent, relu comme contexte par l'agent."""
+
+    role: str  # "user" ou "assistant"
+    text: str
+
+
+@dataclass(frozen=True)
+class TurnRecord:
+    """Un message à ajouter à l'historique ; le texte est masqué à l'écriture."""
+
+    wamid: str
+    role: str  # "user" ou "assistant"
+    text: str
+    message_type: str | None = None
+    reply_kind: str | None = None
+    language: str | None = None
 
 
 class MongoStore:
@@ -131,9 +163,82 @@ class MongoStore:
         await AnswerTrace.find(AnswerTrace.wamid == trace.wamid).delete()
         await AnswerTrace(**asdict(trace)).insert()
 
+    async def recent_history(
+        self, user_hash: str, max_exchanges: int, since: datetime
+    ) -> list[HistoryTurn]:
+        """Derniers messages actifs de l'utilisateur et de Lafiya, du plus ancien au plus récent.
+
+        Les messages archivés ne sont jamais relus.
+
+        Args:
+            max_exchanges: Nombre d'échanges (message reçu et réponse) au plus.
+            since: Les messages plus anciens sont ignorés.
+        """
+        if max_exchanges <= 0:
+            return []
+        turns = (
+            await ConversationTurn.find(
+                ConversationTurn.user_hash == user_hash,
+                ConversationTurn.created_at >= since,
+                # $ne retient aussi les documents écrits avant le champ state
+                ConversationTurn.state != TurnState.ARCHIVED,
+            )
+            # Les messages d'un même échange partagent souvent la même milliseconde :
+            # l'_id, croissant dans l'ordre d'écriture, départage question et réponse
+            .sort("-created_at", "-_id")
+            .limit(max_exchanges * 2 + len(CONTEXT_EXCLUDED_KINDS))
+            .to_list()
+        )
+        kept = [
+            HistoryTurn(role=turn.role.value, text=turn.text)
+            for turn in reversed(turns)
+            if turn.text and turn.reply_kind not in CONTEXT_EXCLUDED_KINDS
+        ]
+        return kept[-max_exchanges * 2 :]
+
+    async def save_turns(self, user_hash: str, turns: list[TurnRecord]) -> None:
+        """Ajoute des messages à l'historique, numéros et adresses e-mail masqués."""
+        if not turns:
+            return
+        await ConversationTurn.insert_many(
+            [
+                ConversationTurn(
+                    user_hash=user_hash,
+                    wamid=turn.wamid,
+                    role=ConversationRole(turn.role),
+                    text=redact_identifiers(turn.text),
+                    message_type=turn.message_type,
+                    reply_kind=turn.reply_kind,
+                    language=turn.language,
+                )
+                for turn in turns
+            ]
+        )
+
+    async def archive_user_history(self, user_hash: str) -> int:
+        """Archive l'historique actif d'un utilisateur (STOP), sans rien supprimer.
+
+        Returns:
+            Nombre de messages archivés.
+        """
+        result = await ConversationTurn.find(
+            ConversationTurn.user_hash == user_hash,
+            ConversationTurn.state != TurnState.ARCHIVED,
+        ).update(
+            {
+                "$set": {
+                    "state": TurnState.ARCHIVED,
+                    "archived_at": utcnow(),
+                    "archive_reason": ArchiveReason.STOP,
+                }
+            }
+        )
+        return result.modified_count if result else 0
+
     async def delete_user_data(self, user_hash: str) -> dict[str, int]:
         """Supprime le profil et les états de messages d'un utilisateur (STOP).
 
+        L'historique n'est pas supprimé mais archivé (archive_user_history).
         Les traces de réponse ne portent pas le user_hash et ne peuvent pas
         être reliées à l'utilisateur ; les logs expirent avec leur TTL.
 

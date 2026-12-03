@@ -95,6 +95,14 @@ class Settings(BaseSettings):
     RAG_MAX_REFORMULATIONS: int = Field(default=2, ge=0, le=2)
     # Tours d'appels d'outils pendant la génération (ADR-022). 0 : sans outil
     AGENT_MAX_TOOL_ITERATIONS: int = Field(default=2, ge=0, le=3)
+    # Mémoire conversationnelle (CDC §2.5, ADR-024) : échanges précédents
+    # (message reçu et réponse) relus par l'agent, s'ils datent de moins de
+    # CONVERSATION_CONTEXT_HOURS. 0 : sans contexte, l'historique reste conservé
+    CONVERSATION_CONTEXT_EXCHANGES: int = Field(default=3, ge=0, le=5)
+    CONVERSATION_CONTEXT_HOURS: int = Field(default=24, ge=1, le=168)
+    # Âge au-delà duquel scripts/archive_conversations.py propose l'archivage,
+    # exécuté seulement sur confirmation d'un administrateur ; rien n'est supprimé
+    CONVERSATION_ARCHIVE_DAYS: int = Field(default=30, ge=1)
     RATE_LIMIT_PER_MINUTE: int = 10
     RATE_LIMIT_PER_DAY: int = 100
 

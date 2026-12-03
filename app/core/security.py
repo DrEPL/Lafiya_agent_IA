@@ -3,10 +3,31 @@
 Conformité CDC :
 - Vérification de la signature HMAC-SHA256 (X-Hub-Signature-256) en temps constant (§5.7, §10.3).
 - Pseudonymisation immédiate du numéro de téléphone de l'utilisateur (§8.2, §10.4).
+- Masquage des numéros de téléphone et adresses e-mail écrits dans un texte
+  avant de le conserver dans l'historique (ADR-024).
 """
 
 import hashlib
 import hmac
+import re
+
+PHONE_MASK = "[numéro masqué]"
+EMAIL_MASK = "[e-mail masqué]"
+# 8 chiffres ou plus, séparés au plus par un espace, un point ou un tiret :
+# numéros sénégalais (77 123 45 67) et internationaux (+221...). Les valeurs
+# médicales (140/90, 1,26 g/L) ne sont pas concernées.
+_PHONE_PATTERN = re.compile(r"(?<![\w+])\+?\d(?:[ .\-]?\d){7,}(?!\w)")
+_EMAIL_PATTERN = re.compile(r"[\w.+\-]+@[\w\-]+(?:\.[\w\-]+)+")
+
+
+def redact_identifiers(text: str) -> str:
+    """Masque les numéros de téléphone et adresses e-mail d'un texte.
+
+    Les noms et autres détails personnels ne sont pas détectés : l'historique
+    est pseudonyme, pas anonyme.
+    """
+    text = _EMAIL_PATTERN.sub(EMAIL_MASK, text)
+    return _PHONE_PATTERN.sub(PHONE_MASK, text)
 
 
 def verify_whatsapp_signature(

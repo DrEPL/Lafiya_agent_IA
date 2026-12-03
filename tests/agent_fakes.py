@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from langchain_core.messages import AIMessage, BaseMessage
@@ -9,11 +10,18 @@ from langchain_core.messages import AIMessage, BaseMessage
 from app.agent.graph import Agent, build_agent
 from app.agent.state import AgentDeps
 from app.agent.tools import SEARCH_TOOL_NAME
-from app.models.schemas import MessageState
+from app.core.security import redact_identifiers
+from app.models.schemas import MessageState, utcnow
 from app.services.llm import LlmUsage, TriageResult
 from app.services.qdrant import RetrievedChunk
 from app.services.retry import ExternalServiceError, RetryCallback
-from app.services.store import ContactInfo, TraceRecord
+from app.services.store import (
+    CONTEXT_EXCLUDED_KINDS,
+    ContactInfo,
+    HistoryTurn,
+    TraceRecord,
+    TurnRecord,
+)
 
 ANSWER = (
     "Le diabète peut provoquer une soif intense, des urines fréquentes et une fatigue. "
@@ -87,11 +95,15 @@ class FakeLlm:
         # Reformulations successives ; au-delà : « requête reformulée N »
         self.reformulate_values: list[str | Exception] = []
         self.triage_calls: list[str] = []
+        self.triage_histories: list[list[HistoryTurn]] = []
         self.reformulate_calls: list[tuple[str, str, list[str]]] = []
         self.answer_calls: list[AnswerCall] = []
 
-    async def triage(self, text: str) -> tuple[TriageResult, LlmUsage]:
+    async def triage(
+        self, text: str, history: Sequence[HistoryTurn] = ()
+    ) -> tuple[TriageResult, LlmUsage]:
         self.triage_calls.append(text)
+        self.triage_histories.append(list(history))
         if isinstance(self.triage_value, Exception):
             raise self.triage_value
         return self.triage_value, LlmUsage("triage", self.model, 100, 20, 5.0)
@@ -180,6 +192,16 @@ class FakeSender:
         return f"wamid.OUT{len(self.sent)}"
 
 
+@dataclass
+class StoredTurn:
+    """Message de l'historique en mémoire, archivé plutôt que supprimé (ADR-024)."""
+
+    user_hash: str
+    at: datetime
+    record: TurnRecord
+    archived: bool = False
+
+
 class FakeStore:
     """Équivalent en mémoire de MongoStore."""
 
@@ -190,6 +212,11 @@ class FakeStore:
         self.contacts: list[ContactInfo] = []
         self.deleted: list[str] = []
         self.fail_profile = False
+        # Historique, dans l'ordre d'écriture
+        self.turns: list[StoredTurn] = []
+        self.fail_archive = False
+        self.fail_history = False
+        self.fail_save_turns = False
 
     async def begin_message(self, wamid: str, user_hash: str, message_type: str) -> int | None:
         record = self.messages.get(wamid)
@@ -227,6 +254,48 @@ class FakeStore:
 
     async def save_trace(self, trace: TraceRecord) -> None:
         self.traces[trace.wamid] = trace
+
+    async def recent_history(
+        self, user_hash: str, max_exchanges: int, since: datetime
+    ) -> list[HistoryTurn]:
+        if self.fail_history:
+            raise ConnectionError("MongoDB indisponible")
+        if max_exchanges <= 0:
+            return []
+        kept = [
+            HistoryTurn(role=turn.record.role, text=turn.record.text)
+            for turn in self.turns
+            if turn.user_hash == user_hash
+            and not turn.archived
+            and turn.at >= since
+            and turn.record.text
+            and turn.record.reply_kind not in CONTEXT_EXCLUDED_KINDS
+        ]
+        return kept[-max_exchanges * 2 :]
+
+    async def save_turns(self, user_hash: str, turns: list[TurnRecord]) -> None:
+        if self.fail_save_turns:
+            raise ConnectionError("MongoDB indisponible")
+        now = utcnow()
+        for turn in turns:
+            masked = TurnRecord(**{**turn.__dict__, "text": redact_identifiers(turn.text)})
+            self.turns.append(StoredTurn(user_hash, now, masked))
+
+    def user_turns(self, user_hash: str, *, archived: bool = False) -> list[TurnRecord]:
+        """Messages actifs de l'utilisateur, ou archivés si archived est vrai."""
+        return [
+            turn.record
+            for turn in self.turns
+            if turn.user_hash == user_hash and turn.archived == archived
+        ]
+
+    async def archive_user_history(self, user_hash: str) -> int:
+        if self.fail_archive:
+            raise ConnectionError("MongoDB indisponible")
+        active = [t for t in self.turns if t.user_hash == user_hash and not t.archived]
+        for turn in active:
+            turn.archived = True
+        return len(active)
 
     async def delete_user_data(self, user_hash: str) -> dict[str, int]:
         self.deleted.append(user_hash)

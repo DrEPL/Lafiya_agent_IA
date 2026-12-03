@@ -61,6 +61,7 @@ async def test_full_timeline_and_cleanup(
         "whatsapp_sent",
         "langgraph_completed",
         "message_completed",
+        "conversation_saved",
     ]
     # Premier contact : accueil puis réponse, au numéro relu dans Redis
     assert [to for to, _ in fakes.sender.sent] == [PHONE, PHONE]

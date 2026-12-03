@@ -5,6 +5,35 @@ Règle : si la réponse à "pourquoi ce choix ?" n'est pas ici, c'est une dette 
 
 ---
 
+## 2026-12-03 — ADR-024 : Mémoire conversationnelle et historique des échanges
+
+**Contexte** : Premier essai réel sur le numéro +221 le 2026-12-03 : après une réponse sur le diabète, la relance « C'est vrai ? » a reçu le message « hors périmètre ». Chaque message était traité seul : le triage ne voyait ni la question ni la réponse précédentes (ADR-020 avait reporté la mémoire conversationnelle, CDC §2.5, Q4). Aucun historique n'était consultable : le texte des messages n'était écrit nulle part (§8.1, §10.4), et le message d'accueil promettait de ne pas le conserver.
+
+**Décision** (question Q4 tranchée par le responsable du projet le 2026-12-03) :
+- Nouvelle collection `conversation_turns` : un document par message reçu et par message envoyé (accueil compris), avec le pseudonyme `user_hash`, jamais le numéro. Avant l'écriture, les numéros de téléphone (8 chiffres ou plus) et les adresses e-mail écrits dans le texte sont masqués (`redact_identifiers`). Les noms et autres détails ne sont pas détectés : l'historique est pseudonyme, pas anonyme.
+- Conservation : aucun message n'est supprimé, ni automatiquement ni sur demande. Un message archivé passe à `state: "archived"` (avec `archived_at` et `archive_reason`), reste en base et n'est plus jamais relu par l'agent. Un document sans champ `state` est actif.
+  - STOP archive tout l'historique actif de l'utilisateur (`archive_reason: "stop"`), puis supprime son profil et ses états de messages comme avant (ADR-020). La confirmation n'est pas envoyée si l'une de ces opérations échoue. L'événement `user_data_deleted` donne les nombres supprimés (`deleted`) et archivés (`archived`).
+  - Au-delà de `CONVERSATION_ARCHIVE_DAYS` (30 jours), archivage sur confirmation d'un administrateur avec `scripts/archive_conversations.py` (`archive_reason: "retention"` ; essai à blanc par défaut ; avec `--apply`, l'administrateur retape le nombre de messages annoncé ; événement `conversation_archived` sans texte).
+  - Une première version supprimait l'historique (STOP et script de purge). Le responsable du projet a choisi l'archivage le même jour, avant tout commit.
+- Contexte de l'agent : les `CONVERSATION_CONTEXT_EXCHANGES` derniers échanges actifs (3 par défaut, 5 au plus, 0 désactive) de moins de `CONVERSATION_CONTEXT_HOURS` (24 h), sans le message d'accueil, chaque message tronqué à 1 000 caractères. Tri par `created_at` puis `_id` : le message reçu et la réponse, écrits ensemble, partagent souvent la même milliseconde, et le premier essai réel relisait la réponse avant la question.
+  - Triage : reçoit l'historique entre balises `<historique>`, comme une donnée. Il classe le message actuel compris à la lumière de l'échange, et réécrit une relance en question autonome (champ `question`), utilisée pour la recherche et la reformulation. La question réécrite n'est retenue que s'il y a un historique.
+  - Génération : reçoit l'historique pour comprendre la question. Nouvelle règle du prompt : ce n'est pas une source, aucune information absente des extraits ne doit en être reprise.
+  - Inchangés : règles déterministes de sécurité sur le message actuel, branches d'urgence, de détresse et de médicament sans génération, garde-fou sur toute réponse générée.
+- Le worker relit l'historique avant le graphe et écrit le message reçu et les réponses envoyées après l'envoi. Un échec de lecture fait répondre sans contexte (`conversation_history_failed`) ; un échec d'écriture est journalisé (`conversation_save_failed`) sans remettre en cause la réponse. Ni l'historique ni la question réécrite ne sont journalisés : les événements ne portent que des nombres de messages.
+- Messages d'accueil, d'aide et de confirmation de STOP modifiés : les échanges sont conservés sous un pseudonyme, sans le numéro ; STOP supprime le profil et archive les échanges, qui ne servent plus à répondre. Aucun message ne promet plus leur suppression. `PROMPT_VERSION` passe à 2026-12-03.1.
+- Évaluation §13 : un cas peut porter un champ `history` ; 7 cas de relance ajoutés (catégorie `relance`), dont une demande de dose, une urgence et une question hors sujet après un échange sur le diabète.
+
+**Conséquences** :
+- Écarts au CDC : §8.2 prévoyait un `ConversationTurn` « avec consentement et rétention courte » ; la conservation est ici sans limite. §2.1 et §10.4 prévoyaient que STOP supprime les données de l'utilisateur ; l'historique est désormais seulement archivé, et aucune procédure ne permet plus de l'effacer. Le droit à l'effacement prévu par les lois de protection des données (loi sénégalaise 2008-12, RGPD selon le cas) doit être examiné avant la mise en service. Les données de santé écrites par les utilisateurs sont stockées dans MongoDB Atlas : le recensement des sous-traitants et l'examen du cadre légal (§10.4) deviennent plus pressants.
+- La collection ne fait que croître : à surveiller face au quota de 512 Mo du cluster gratuit Atlas (ADR-008).
+- Les utilisateurs déjà inscrits n'ont pas reçu le nouveau message d'accueil. Les textes de l'accueil restent à valider par le référent médical.
+- Chaque message coûte davantage de tokens au triage et à la génération quand un historique existe.
+- Évaluation §13 du 2026-12-03 (seuil 0,50, une exécution) : 74 cas conformes sur 76, sans urgence manquée. Les 7 relances passent : trois réponses sourcées (« C'est vrai ? », « Et pour le diabète ? », « Quel type d'activité physique ? »), « aucune source » pour « Really? » faute de document sur la contagion, et la demande de dose, la douleur thoracique et la question hors sujet suivent leur branche malgré l'historique. Les deux écarts restants sont les excès de prudence connus (détresse traitée en urgence). Sur les 69 cas communs avec le 2026-12-02, trois changent de branche par variabilité du modèle, sans régression ; tokens d'entrée +13 %, durée médiane 2,0 s contre 1,6 s.
+
+**Décideurs** : DrEPL (développeur, responsable du projet) (2026-12-03).
+
+---
+
 ## 2026-12-02 — ADR-023 : Correction du corpus PDF et reprise des statuts sur le nouveau cluster MongoDB
 
 **Contexte** : Dans l'évaluation du 2026-12-01 (ADR-022), idee-02 et idee-08 restaient sans source. L'examen du corpus a montré que le défaut venait des documents, pas de l'agent :

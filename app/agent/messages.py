@@ -41,32 +41,35 @@ MESSAGES: dict[StandardMessage, dict[str, str]] = {
             "Bonjour, je suis Lafiya, un assistant automatisé d'information sur le diabète "
             "et l'hypertension artérielle. Je ne pose pas de diagnostic et je ne remplace pas "
             "un professionnel de santé. Pour vous répondre, vos questions sont transmises à "
-            "un service d'intelligence artificielle ; Lafiya ne conserve ni votre numéro ni "
-            "le texte de vos messages après la réponse. En poursuivant, vous acceptez ce "
-            "traitement. Envoyez STOP à tout moment pour arrêter et supprimer vos données, "
-            "AIDE pour revoir ce que je peux faire. En cas d'urgence, contactez sans attendre "
-            "un service d'urgence."
+            "un service d'intelligence artificielle. Lafiya conserve vos échanges sous un "
+            "pseudonyme, sans votre numéro, pour suivre la conversation. En poursuivant, vous "
+            "acceptez ce traitement. Envoyez STOP à tout moment pour arrêter : votre profil "
+            "sera supprimé et vos échanges archivés, ils ne serviront plus à vous répondre. "
+            "Envoyez AIDE pour revoir ce que je peux faire. En cas d'urgence, contactez sans "
+            "attendre un service d'urgence."
         ),
         "en": (
             "Hello, I am Lafiya, an automated information assistant about diabetes and high "
             "blood pressure. I do not diagnose and I do not replace a health professional. To "
             "answer you, your questions are sent to an artificial intelligence service; "
-            "Lafiya keeps neither your number nor the text of your messages after replying. "
-            "By continuing, you accept this processing. Send STOP at any time to stop and "
-            "delete your data, HELP to see what I can do. In an emergency, contact an "
-            "emergency service immediately."
+            "Lafiya keeps your conversation under a pseudonym, without your number, to follow "
+            "the discussion. By continuing, you accept this processing. Send STOP at any time "
+            "to stop: your profile will be deleted and your conversation archived, and it will "
+            "no longer be used to answer you. Send HELP to see what I can do. In an emergency, "
+            "contact an emergency service immediately."
         ),
     },
     StandardMessage.HELP: {
         "fr": (
             "Je réponds aux questions générales sur le diabète et l'hypertension : "
             "prévention, signes, dépistage, alimentation, activité physique. Écrivez votre "
-            "question en quelques mots. Envoyez STOP pour arrêter et supprimer vos données."
+            "question en quelques mots. Envoyez STOP pour arrêter : votre profil sera "
+            "supprimé et vos échanges archivés."
         ),
         "en": (
             "I answer general questions about diabetes and high blood pressure: prevention, "
             "signs, screening, diet, physical activity. Write your question in a few words. "
-            "Send STOP to stop and delete your data."
+            "Send STOP to stop: your profile will be deleted and your conversation archived."
         ),
     },
     StandardMessage.OUT_OF_SCOPE: {
@@ -153,12 +156,14 @@ MESSAGES: dict[StandardMessage, dict[str, str]] = {
     },
     StandardMessage.STOP_CONFIRMED: {
         "fr": (
-            "C'est noté : vos données associées à Lafiya ont été supprimées. Si vous écrivez "
-            "de nouveau, l'échange recommencera depuis le début."
+            "C'est noté : votre profil Lafiya a été supprimé et vos échanges archivés, ils ne "
+            "serviront plus à vous répondre. Si vous écrivez de nouveau, l'échange "
+            "recommencera depuis le début."
         ),
         "en": (
-            "Noted: your data associated with Lafiya has been deleted. If you write again, "
-            "the conversation will start over."
+            "Noted: your Lafiya profile has been deleted and your conversation archived; it "
+            "will no longer be used to answer you. If you write again, the conversation will "
+            "start over."
         ),
     },
 }

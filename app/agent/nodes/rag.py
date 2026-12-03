@@ -2,12 +2,14 @@
 
 CDC §2.3 K4 à K6, §6.3 à §6.5 ; reformulation et outils : ADR-022.
 
-- retrieve : vectorisation de la requête (le texte de l'utilisateur, puis sa
+- retrieve : vectorisation de la requête (le texte de l'utilisateur, ou la
+  question autonome que le triage a tirée d'une relance, puis sa
   reformulation) et recherche Qdrant (extraits validés, langues du corpus).
 - reformulate : si aucun extrait n'atteint le seuil, le modèle réécrit la
   requête, au plus max_reformulations fois. Ensuite : message standard
   « aucune source », sans génération de réponse (§6.5).
-- generate : réponse fondée sur les extraits. Le modèle peut appeler un outil
+- generate : réponse fondée sur les extraits ; les derniers échanges servent
+  seulement à comprendre la question (ADR-024). Le modèle peut appeler un outil
   (tours bornés par max_tool_iterations, un appel par tour) ; au dernier tour,
   il doit répondre. S'il indique que les extraits ne répondent pas : même
   message standard.
@@ -17,9 +19,9 @@ Toute erreur d'un service externe, après ses retries, mène au repli (§5.5),
 sauf l'échec d'une reformulation (aucune source) ou d'un outil (le modèle
 répond avec les extraits déjà fournis).
 
-Ni le texte de l'utilisateur, ni les requêtes reformulées, ni les arguments
-des outils ne sont journalisés : seulement des longueurs, des nombres
-d'extraits, des scores et des identifiants.
+Ni le texte de l'utilisateur, ni l'historique, ni les requêtes reformulées,
+ni les arguments des outils ne sont journalisés : seulement des longueurs,
+des nombres d'extraits, des scores et des identifiants.
 """
 
 import time
@@ -64,12 +66,18 @@ def reformulation_language(
     return others[0] if others else first
 
 
+def search_text(state: AgentState, reformulated: str | None = None) -> str:
+    """Texte à rechercher : la reformulation, sinon la question autonome tirée
+    d'une relance, sinon le message de l'utilisateur."""
+    return reformulated or state.get("question") or state.get("text") or ""
+
+
 async def retrieve(state: AgentState, deps: AgentDeps) -> AgentState:
     """Recherche les extraits validés les plus proches de la requête."""
     wamid = state["wamid"]
     attempt = state.get("reformulations", 0)
     step = step_key("retrieve", attempt)
-    query = state.get("search_query") or state.get("text") or ""
+    query = search_text(state, state.get("search_query"))
     started = time.perf_counter()
     on_retry = retry_logger(wamid)
     try:
@@ -117,7 +125,7 @@ async def reformulate(state: AgentState, deps: AgentDeps) -> AgentState:
     wamid = state["wamid"]
     attempt = state.get("reformulations", 0) + 1
     step = step_key("reformulate", attempt)
-    text = state.get("text") or ""
+    text = search_text(state)
     previous = list(state.get("search_queries", []))
     language = reformulation_language(state.get("language"), attempt, deps.search.languages)
     usage = list(state.get("llm_usage", []))
@@ -179,7 +187,11 @@ async def generate(state: AgentState, deps: AgentDeps, tools: Sequence[AgentTool
     messages = list(state.get("messages") or [])
     if not messages:
         messages = answer_messages(
-            state.get("text") or "", state.get("chunks", []), language, search_tool
+            state.get("text") or "",
+            state.get("chunks", []),
+            language,
+            search_tool,
+            state.get("history") or [],
         )
     tools_allowed = bool(specs) and iteration < deps.max_tool_iterations
     try:

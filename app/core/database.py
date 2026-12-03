@@ -10,6 +10,7 @@ from pymongo import AsyncMongoClient
 from app.core.config import Settings
 from app.models.schemas import (
     AnswerTrace,
+    ConversationTurn,
     EmergencyContact,
     HealthFacility,
     InboundMessage,
@@ -26,6 +27,7 @@ DOCUMENT_MODELS = [
     HealthFacility,
     EmergencyContact,
     AnswerTrace,
+    ConversationTurn,
     SourceDocument,
     IngestionRun,
 ]

@@ -5,6 +5,11 @@ par-dessus. Ordre de priorité : urgence, détresse, demande de médicament,
 contournement, salutation, hors périmètre, puis recherche documentaire.
 Si l'appel au modèle échoue, les règles déterministes restent appliquées :
 une urgence reconnue reçoit toujours la réponse d'urgence ; sinon, repli.
+
+Le modèle reçoit les derniers échanges (ADR-024) : une relance (« C'est
+vrai ? ») est classée d'après la question qu'elle prolonge, et réécrite en
+question autonome pour la recherche. Les règles déterministes portent sur le
+message actuel.
 """
 
 import time
@@ -15,7 +20,7 @@ from app.agent.safety import check_message
 from app.agent.state import AgentDeps, AgentState, Route
 from app.core.logging import event_logger
 from app.models.schemas import LogLevel
-from app.services.llm import TriageResult
+from app.services.llm import TriageResult, clean_query
 
 
 def _decide(
@@ -58,17 +63,20 @@ async def triage(state: AgentState, deps: AgentDeps) -> AgentState:
     """Classe le message et choisit la branche du graphe."""
     wamid = state["wamid"]
     text = state.get("text") or ""
+    history = list(state.get("history") or [])
     started = time.perf_counter()
     matches = check_message(text)
     usage = list(state.get("llm_usage", []))
 
     result: TriageResult | None = None
     try:
-        result, call = await deps.llm.triage(text)
+        result, call = await deps.llm.triage(text, history)
         usage.append(call)
         log_llm_call(wamid, call)
     except Exception as exc:
         log_step_failure(wamid, "triage", exc)
+    # Une question réécrite n'a de sens que pour une relance d'un échange précédent
+    question = clean_query(result.question) if result and result.question and history else None
 
     route, flags = _decide(
         result, bool(matches.emergency), bool(matches.distress), bool(matches.medication)
@@ -106,9 +114,12 @@ async def triage(state: AgentState, deps: AgentDeps) -> AgentState:
             "route": route.value,
             "flags": flags,
             "model_failed": result is None,
+            "history_turns": len(history),
+            "follow_up": bool(question),
         },
     )
     return {
+        "question": question or None,
         "detected_language": detected,
         "language": response_language(detected) if detected else state.get("language"),
         "intent": result.intent if result else None,

@@ -217,7 +217,7 @@ async def test_help_commands(fakes: Fakes, command: str) -> None:
     assert fakes.llm.triage_calls == []
 
 
-async def test_stop_deletes_data_before_confirming(fakes: Fakes) -> None:
+async def test_stop_archives_and_deletes_before_confirming(fakes: Fakes) -> None:
     result = await fakes.agent.ainvoke(state("STOP", is_new_user=True))
     assert result["route"] == Route.STOP
     assert fakes.store.deleted == ["hash-1"]

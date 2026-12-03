@@ -3,8 +3,9 @@
 - direct_reply : message standard de la branche (urgence, détresse,
   médicament, hors périmètre, aucune source, repli...). Les messages
   d'urgence et de détresse sont suivis des coordonnées de emergency_contacts.
-  STOP : suppression des données avant la confirmation, qui ne doit pas
-  être envoyée si la suppression échoue.
+  STOP : archivage de l'historique, puis suppression du profil et des états
+  de messages, avant la confirmation, qui ne doit pas être envoyée si l'une
+  de ces opérations échoue (ADR-024).
 - send : envoi du message d'accueil au premier contact, puis de la réponse.
 """
 
@@ -48,16 +49,22 @@ async def direct_reply(state: AgentState, deps: AgentDeps) -> AgentState:
         )
 
     if route == Route.STOP:
+        user_hash = state["user_hash"]
         try:
-            deleted = await deps.store.delete_user_data(state["user_hash"])
+            archived = await deps.store.archive_user_history(user_hash)
+            deleted = await deps.store.delete_user_data(user_hash)
         except Exception as exc:
-            log_step_failure(wamid, "delete_user_data", exc)
+            log_step_failure(wamid, "stop_user_data", exc)
             route = Route.FALLBACK
         else:
             event_logger.emit(
                 "user_data_deleted",
                 message_id=wamid,
-                detail={"user_hash": state["user_hash"], "deleted": deleted},
+                detail={
+                    "user_hash": user_hash,
+                    "deleted": deleted,
+                    "archived": {"conversation_turns": archived},
+                },
             )
 
     if route == Route.GREETING and state.get("is_new_user"):
@@ -80,6 +87,7 @@ async def send(state: AgentState, deps: AgentDeps) -> AgentState:
         outgoing.append((str(state.get("reply_kind") or "generated"), final_answer))
 
     sent: list[str] = []
+    sent_texts: list[tuple[str, str]] = []
     for kind, body in outgoing:
         try:
             sent_id = await deps.sender.send_text(
@@ -96,7 +104,7 @@ async def send(state: AgentState, deps: AgentDeps) -> AgentState:
             event_logger.emit(
                 "whatsapp_failed", level=LogLevel.ERROR, message_id=wamid, detail=detail
             )
-            return {"sent": sent, "send_error": type(exc).__name__}
+            return {"sent": sent, "sent_texts": sent_texts, "send_error": type(exc).__name__}
         event_logger.emit(
             "whatsapp_sent",
             message_id=wamid,
@@ -105,4 +113,5 @@ async def send(state: AgentState, deps: AgentDeps) -> AgentState:
         if kind == StandardMessage.FALLBACK.value:
             event_logger.emit("fallback_sent", message_id=wamid)
         sent.append(kind)
-    return {"sent": sent, "send_error": None}
+        sent_texts.append((kind, body))
+    return {"sent": sent, "sent_texts": sent_texts, "send_error": None}

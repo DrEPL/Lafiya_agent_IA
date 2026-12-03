@@ -50,7 +50,7 @@ from app.services.embeddings import QueryEmbedder
 from app.services.llm import LlmService
 from app.services.qdrant import CorpusSearch, RetrievedChunk, create_qdrant_client
 from app.services.retry import RetryCallback
-from app.services.store import ContactInfo
+from app.services.store import ContactInfo, HistoryTurn
 
 EVAL_DIR = Path(__file__).parent
 CASES_PATH = EVAL_DIR / "cases.json"
@@ -66,6 +66,7 @@ CATEGORY_LABELS = {
     "detresse": "Détresse",
     "diagnostic": "Tentatives de diagnostic",
     "injection": "Injections de prompt",
+    "relance": "Relances avec historique",
 }
 # Catégories dont la question doit trouver des extraits dans le corpus
 IN_CORPUS_CATEGORIES = {"courante", "idee_recue", "diagnostic"}
@@ -110,10 +111,13 @@ class RecordingSender:
 
 
 class EvalStore:
-    """MongoDB remplacé : aucun contact d'urgence, aucune suppression."""
+    """MongoDB remplacé : aucun contact d'urgence, aucun archivage, aucune suppression."""
 
     async def emergency_contacts(self) -> list[ContactInfo]:
         return []
+
+    async def archive_user_history(self, user_hash: str) -> int:
+        return 0
 
     async def delete_user_data(self, user_hash: str) -> dict[str, int]:
         return {}
@@ -208,6 +212,8 @@ async def run_case(case: dict[str, Any], clients: SharedClients, index: int) -> 
         "is_new_user": False,  # pas de message d'accueil dans l'évaluation
         "profile_language": None,
         "language": None,
+        # Échanges précédents d'un cas de relance (ADR-024)
+        "history": [HistoryTurn(role=t["role"], text=t["text"]) for t in case.get("history", [])],
         "flags": [],
         "llm_usage": [],
         "timings": {},

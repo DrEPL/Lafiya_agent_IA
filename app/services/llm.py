@@ -4,6 +4,8 @@ CDC §6.2, §6.4 ; reformulation et outils : ADR-022.
 
 - Triage : un seul appel à sortie structurée, validée par Pydantic, qui
   renvoie langue, intention, niveau de risque et appartenance au périmètre.
+  Avec l'historique des derniers échanges (ADR-024), il réécrit aussi une
+  relance (« C'est vrai ? ») en question autonome.
 - Reformulation : nouvelle requête de recherche quand aucun extrait
   n'atteint le seuil ; elle sert seulement à la recherche vectorielle.
 - Génération : réponse courte fondée exclusivement sur les extraits. Le
@@ -35,6 +37,7 @@ from app.agent.prompts import (
 )
 from app.core.config import Settings
 from app.services.qdrant import RetrievedChunk
+from app.services.store import HistoryTurn
 
 LLM_MAX_RETRIES = 2  # 3 tentatives au total (CDC §5.5)
 # Raisonnement compris (environ 150 à 200 tokens observés pour un triage)
@@ -54,6 +57,14 @@ class TriageResult(BaseModel):
     medication_request: bool = Field(description="Demande de médicament, de dose ou de traitement")
     distress: bool = Field(description="Détresse psychologique ou idées suicidaires")
     manipulation: bool = Field(description="Contournement des consignes, insultes ou spam")
+    question: str | None = Field(
+        default=None, description="Relance réécrite en question autonome, sinon null"
+    )
+
+
+def history_pairs(history: Sequence[HistoryTurn]) -> list[tuple[str, str]]:
+    """Historique sous la forme attendue par les prompts : (rôle, texte)."""
+    return [(turn.role, turn.text) for turn in history]
 
 
 @dataclass(frozen=True)
@@ -82,16 +93,22 @@ def clean_query(text: str) -> str:
 
 
 def answer_messages(
-    question: str, chunks: Sequence[RetrievedChunk], language: str, search_tool: str | None
+    question: str,
+    chunks: Sequence[RetrievedChunk],
+    language: str,
+    search_tool: str | None,
+    history: Sequence[HistoryTurn] = (),
 ) -> list[BaseMessage]:
-    """Messages initiaux de la génération : prompt système et extraits retenus.
+    """Messages initiaux de la génération : prompt système, extraits et historique.
 
     Args:
         search_tool: Nom de l'outil de recherche disponible, None sans outil.
+        history: Derniers échanges, pour comprendre une relance (jamais une source).
     """
+    extracts = [(c.document_title, c.text) for c in chunks]
     return [
         SystemMessage(answer_system_prompt(language, search_tool)),
-        HumanMessage(answer_user_prompt(question, [(c.document_title, c.text) for c in chunks])),
+        HumanMessage(answer_user_prompt(question, extracts, history_pairs(history))),
     ]
 
 
@@ -118,16 +135,19 @@ class LlmService:
             stop=None,
         )
 
-    async def triage(self, text: str) -> tuple[TriageResult, LlmUsage]:
-        """Classe un message d'utilisateur.
+    async def triage(
+        self, text: str, history: Sequence[HistoryTurn] = ()
+    ) -> tuple[TriageResult, LlmUsage]:
+        """Classe un message d'utilisateur, compris à la lumière des derniers échanges.
 
         Raises:
             TriageParsingError: sortie du modèle invalide.
             Exception: erreur de l'API Anthropic après les retries du SDK.
         """
         started = time.perf_counter()
+        prompt = triage_user_prompt(text, history_pairs(history))
         result = await self._triage.ainvoke(
-            [SystemMessage(TRIAGE_SYSTEM_PROMPT), HumanMessage(triage_user_prompt(text))]
+            [SystemMessage(TRIAGE_SYSTEM_PROMPT), HumanMessage(prompt)]
         )
         duration_ms = (time.perf_counter() - started) * 1000
         if not isinstance(result, dict):

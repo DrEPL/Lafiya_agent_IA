@@ -1,9 +1,11 @@
 """État du graphe LangGraph et dépendances de l'agent (CDC §6.1).
 
 L'état vit en mémoire le temps d'un message : il contient le texte et le
-numéro de l'utilisateur, ainsi que les requêtes reformulées et l'échange avec
-le modèle pendant la génération, qui en dérivent. Rien de cela n'est
-journalisé ni écrit dans MongoDB (§9.8, §10.4). Aucun checkpointer n'est
+numéro de l'utilisateur, les derniers échanges relus dans conversation_turns,
+ainsi que la question reformulée, les requêtes et l'échange avec le modèle
+pendant la génération, qui en dérivent. Rien de cela n'est journalisé (§9.8,
+§10.4). Seuls le message reçu et les réponses envoyées sont ajoutés à
+l'historique par le worker, masqués (ADR-024). Aucun checkpointer n'est
 configuré.
 """
 
@@ -17,7 +19,7 @@ from langchain_core.messages import AIMessage, BaseMessage
 from app.services.llm import LlmUsage, TriageResult
 from app.services.qdrant import RetrievedChunk
 from app.services.retry import RetryCallback
-from app.services.store import ContactInfo
+from app.services.store import ContactInfo, HistoryTurn
 
 
 class Route(StrEnum):
@@ -47,7 +49,9 @@ class AgentState(TypedDict, total=False):
     to_number: str  # relu depuis Redis, jamais journalisé
     is_new_user: bool
     profile_language: str | None
+    history: list[HistoryTurn]  # derniers échanges (ADR-024), jamais journalisés
     # Triage (K3)
+    question: str | None  # relance reformulée en question autonome, jamais journalisée
     detected_language: str | None
     language: str | None  # langue de réponse : "fr", "en", None = bilingue
     intent: str | None
@@ -68,6 +72,7 @@ class AgentState(TypedDict, total=False):
     final_answer: str | None
     reply_kind: str | None
     sent: list[str]
+    sent_texts: list[tuple[str, str]]  # (type, texte) envoyés, pour l'historique
     send_error: str | None
     # Mesures
     llm_usage: list[LlmUsage]
@@ -77,7 +82,9 @@ class AgentState(TypedDict, total=False):
 class LanguageModel(Protocol):
     model: str
 
-    async def triage(self, text: str) -> tuple[TriageResult, LlmUsage]: ...
+    async def triage(
+        self, text: str, history: Sequence[HistoryTurn] = ()
+    ) -> tuple[TriageResult, LlmUsage]: ...
 
     async def reformulate(
         self, text: str, language: str, previous_queries: list[str]
@@ -116,7 +123,11 @@ class Sender(Protocol):
 
 
 class AgentStore(Protocol):
+    """Accès MongoDB du graphe ; l'historique est lu et écrit par le worker."""
+
     async def emergency_contacts(self) -> list[ContactInfo]: ...
+
+    async def archive_user_history(self, user_hash: str) -> int: ...
 
     async def delete_user_data(self, user_hash: str) -> dict[str, int]: ...
 

@@ -8,15 +8,21 @@ Déroulé :
   déjà traité (tâche redistribuée par le broker) n'est pas retraité.
 - Verrou Redis par utilisateur, pour répondre à ses messages dans l'ordre.
 - Profil pseudonyme : créé au premier contact, avec envoi du message d'accueil.
+- Historique (§2.5, ADR-024) : les derniers échanges récents sont relus dans
+  conversation_turns et transmis au graphe. Un échec de lecture n'empêche
+  pas la réponse, qui part alors sans contexte.
 - K2 à K7 : graphe LangGraph (app/agent/graph.py).
-- K8 : trace de réponse (answer_traces, sans texte), état final, clé de
-  déduplication à « done », suppression du contenu déposé dans Redis.
+- K8 : trace de réponse (answer_traces, sans texte), message reçu et réponses
+  envoyées ajoutés à l'historique (numéros et adresses e-mail masqués, rien
+  après STOP, qui archive l'historique), état final, clé de déduplication à
+  « done », suppression du contenu déposé dans Redis.
 - Erreur imprévue : erreur complète journalisée (type, message, pile) et
   message de repli à l'utilisateur plutôt que le silence (§5.5).
 """
 
 import time
 import traceback
+from datetime import timedelta
 from typing import cast
 
 from taskiq import Context, TaskiqDepends
@@ -32,8 +38,8 @@ from app.core.redis import (
     mark_message_done,
     release_user_lock,
 )
-from app.models.schemas import LogLevel, MessageState
-from app.services.store import TraceRecord
+from app.models.schemas import LogLevel, MessageState, utcnow
+from app.services.store import HistoryTurn, TraceRecord, TurnRecord
 from app.tasks.broker import PROCESS_MESSAGE_TASK, broker
 from app.tasks.worker import WorkerContext
 
@@ -102,6 +108,7 @@ async def handle_message(wamid: str, user_hash: str, message_type: str, ctx: Wor
     profile_language: str | None = None
     try:
         profile_language, is_new_user = await ctx.store.get_or_create_profile(user_hash)
+        history = [] if is_new_user else await _load_history(wamid, user_hash, ctx)
         initial: AgentState = {
             "wamid": wamid,
             "user_hash": user_hash,
@@ -110,6 +117,7 @@ async def handle_message(wamid: str, user_hash: str, message_type: str, ctx: Wor
             "to_number": payload["from_number"],
             "is_new_user": is_new_user,
             "profile_language": profile_language,
+            "history": history,
             "language": response_language(profile_language),
             "flags": [],
             "llm_usage": [],
@@ -132,11 +140,81 @@ async def handle_message(wamid: str, user_hash: str, message_type: str, ctx: Wor
             },
         )
         await _complete(wamid, user_hash, result, ctx, started)
+        await _save_conversation(wamid, user_hash, message_type, payload.get("text"), result, ctx)
     except Exception as exc:
         await _fail(wamid, payload["from_number"], profile_language, result, exc, ctx)
     finally:
         if lock is not None:
             await release_user_lock(lock)
+
+
+async def _load_history(wamid: str, user_hash: str, ctx: WorkerContext) -> list[HistoryTurn]:
+    """Derniers échanges récents de l'utilisateur ; liste vide si la lecture échoue."""
+    settings = ctx.settings
+    since = utcnow() - timedelta(hours=settings.CONVERSATION_CONTEXT_HOURS)
+    try:
+        history = await ctx.store.recent_history(
+            user_hash, settings.CONVERSATION_CONTEXT_EXCHANGES, since
+        )
+    except Exception as exc:
+        event_logger.emit(
+            "conversation_history_failed",
+            level=LogLevel.WARNING,
+            message_id=wamid,
+            detail={"error_type": type(exc).__name__},
+        )
+        return []
+    event_logger.emit(
+        "conversation_history_loaded", message_id=wamid, detail={"turns": len(history)}
+    )
+    return history
+
+
+async def _save_conversation(
+    wamid: str,
+    user_hash: str,
+    message_type: str,
+    text: str | None,
+    result: AgentState,
+    ctx: WorkerContext,
+) -> None:
+    """Ajoute le message reçu et les réponses envoyées à l'historique (ADR-024).
+
+    Rien n'est écrit après STOP, qui vient d'archiver l'historique. Un échec
+    d'écriture est journalisé sans remettre en cause la réponse déjà envoyée.
+    """
+    if result.get("route") == Route.STOP:
+        return
+    turns = [
+        TurnRecord(
+            wamid=wamid,
+            role="user",
+            text=text or "",
+            message_type=message_type,
+            language=result.get("detected_language"),
+        )
+    ]
+    turns += [
+        TurnRecord(
+            wamid=wamid,
+            role="assistant",
+            text=body,
+            reply_kind=kind,
+            language=result.get("language"),
+        )
+        for kind, body in result.get("sent_texts", [])
+    ]
+    try:
+        await ctx.store.save_turns(user_hash, turns)
+    except Exception as exc:
+        event_logger.emit(
+            "conversation_save_failed",
+            level=LogLevel.ERROR,
+            message_id=wamid,
+            detail={"error_type": type(exc).__name__, "turns": len(turns)},
+        )
+        return
+    event_logger.emit("conversation_saved", message_id=wamid, detail={"turns": len(turns)})
 
 
 async def _complete(

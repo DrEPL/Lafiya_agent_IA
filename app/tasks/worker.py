@@ -5,6 +5,7 @@ Le contexte regroupe Redis, MongoDB (via Beanie), le client HTTP partagé
 """
 
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Protocol
 
 import httpx
@@ -18,7 +19,7 @@ from app.models.schemas import MessageState
 from app.services.embeddings import QueryEmbedder
 from app.services.llm import LlmService
 from app.services.qdrant import CorpusSearch, create_qdrant_client
-from app.services.store import MongoStore, TraceRecord
+from app.services.store import HistoryTurn, MongoStore, TraceRecord, TurnRecord
 from app.services.whatsapp import WhatsAppSender
 
 HTTP_TIMEOUT_SECONDS = 15.0
@@ -38,6 +39,12 @@ class WorkerStore(AgentStore, Protocol):
     async def touch_profile(self, user_hash: str, language: str | None) -> None: ...
 
     async def save_trace(self, trace: TraceRecord) -> None: ...
+
+    async def recent_history(
+        self, user_hash: str, max_exchanges: int, since: datetime
+    ) -> list[HistoryTurn]: ...
+
+    async def save_turns(self, user_hash: str, turns: list[TurnRecord]) -> None: ...
 
 
 @dataclass
