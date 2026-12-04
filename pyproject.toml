@@ -17,6 +17,8 @@ dependencies = [
     "langgraph>=0.2.0",
     "langchain-anthropic>=0.3.0",
     "httpx>=0.28.0",
+    "elevenlabs>=2.81.0",
+    "google-genai>=3.7.0",
 ]
 
 [project.optional-dependencies]
