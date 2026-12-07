@@ -40,7 +40,7 @@ Règle : si la réponse à "pourquoi ce choix ?" n'est pas ici, c'est une dette 
   - stack : Next.js 16, Tailwind CSS v4, axios, TanStack Query, shadcn/ui, zod, Vitest et Testing Library ;
   - outillage et déploiement : npm, `next start`, avec une réécriture de `/api/review` vers FastAPI (une seule origine, pas de CORS) ;
   - le validateur lit les extraits de Qdrant et suit un lien vers la source ; les PDF locaux ne sont pas servis.
-- **Mise en œuvre en 10 commits.** Le premier ajoute le modèle de données, l'entrée `reset_by_ingestion` et le script de reprise ; le deuxième, la recopie des statuts dans Qdrant et la réconciliation ; le troisième, l'application de validation, les comptes (`scripts/reviewers.py`) et les sessions ; le quatrième, les routes des documents (liste, fiche, extraits, décision, commentaire, nouvelle recopie) ; le cinquième, le squelette du front.
+- **Mise en œuvre en 10 commits.** Le premier ajoute le modèle de données, l'entrée `reset_by_ingestion` et le script de reprise ; le deuxième, la recopie des statuts dans Qdrant et la réconciliation ; le troisième, l'application de validation, les comptes (`scripts/reviewers.py`) et les sessions ; le quatrième, les routes des documents (liste, fiche, extraits, décision, commentaire, nouvelle recopie) ; le cinquième, le squelette du front ; le sixième, le client de l'API, la connexion et `proxy.ts`.
 - **Précisions de mise en œuvre** (2026-12-07) :
   - aucune variable d'environnement nouvelle : le port se choisit au lancement (8001 en développement), et le cookie est `Secure` dès que `ENVIRONMENT` n'est pas `development` ;
   - la limite de tentatives compte par adresse : la dernière de `X-Forwarded-For`, ajoutée par le proxy placé devant Next.js, les précédentes venant du client et pouvant être inventées (correctif du 2026-12-07 : la première adresse était lue). C'est acceptable parce que l'API n'est joignable que par le front, et qu'une clé de 256 bits ne se devine pas ;
@@ -53,6 +53,7 @@ Règle : si la réponse à "pourquoi ce choix ?" n'est pas ici, c'est une dette 
   - `@types/node` passe en version 22, exigée par Vitest 5 et conforme au Node utilisé ; `@testing-library/dom` est requis par Testing Library pour React ;
   - polices du système plutôt que Google Fonts : rien à télécharger au build ;
   - la réécriture de Next.js relaie le chemin, les cookies et les en-têtes, mais n'ajoute pas `X-Forwarded-For` ; elle transmet celui que pose un proxy placé devant (vérifié le 2026-12-07). Sans un tel proxy, l'API voit toutes les connexions venir de Next.js, et la limite de tentatives devient commune à tous les validateurs. En production, le proxy doit ajouter l'adresse qu'il voit en fin d'en-tête (par exemple `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` avec nginx).
+  - front : chaque réponse de l'API est vérifiée par zod ; un 401 vide le cache des requêtes et renvoie à la connexion ; le paramètre `next` de la connexion n'accepte que des chemins internes (ni `//hote`, ni `/\hote`). `proxy.ts` (nom du middleware dans Next.js 16) ne fait que rediriger sans cookie ; il ne vérifie pas la session.
 
 **Conséquences** :
 - Le CDC §7.6 devient vérifiable document par document, avec la trace de chaque décision.

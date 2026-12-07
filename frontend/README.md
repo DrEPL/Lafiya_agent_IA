@@ -10,6 +10,14 @@ Interface du référent médical pour relire et valider les documents du corpus 
 
 Node 22 ou plus, npm.
 
+## Organisation
+
+- `lib/api.ts` : client axios unique (`/api/review`, cookie de session, jeton anti-CSRF recopié depuis `review_csrf`) ; une réponse 401 renvoie à la connexion.
+- `lib/schemas.ts` : schémas zod alignés sur `app/api/review_schemas.py` ; chaque réponse est vérifiée à la réception.
+- `components/query-provider.tsx` : TanStack Query (pas de nouvel essai sur une erreur 4xx) et réaction aux sessions expirées.
+- `proxy.ts` : renvoie vers `/login` une page demandée sans cookie de session ; l'API reste seule juge de l'accès.
+- `app/login` : connexion par clé d'accès ; retour à la page demandée (paramètre `next`, limité aux chemins internes).
+
 ## Démarrage en développement
 
 1. Lancer l'API de validation depuis la racine du dépôt (voir le README principal), sur le port 8001.

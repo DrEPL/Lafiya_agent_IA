@@ -1,4 +1,8 @@
 import type { Metadata } from "next";
+
+import { QueryProvider } from "@/components/query-provider";
+import { SessionBar } from "@/components/session-bar";
+
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -10,7 +14,12 @@ export const metadata: Metadata = {
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html lang="fr" className="h-full antialiased">
-      <body className="flex min-h-full flex-col">{children}</body>
+      <body className="flex min-h-full flex-col">
+        <QueryProvider>
+          <SessionBar />
+          {children}
+        </QueryProvider>
+      </body>
     </html>
   );
 }
