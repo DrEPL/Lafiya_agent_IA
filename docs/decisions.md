@@ -40,14 +40,19 @@ Règle : si la réponse à "pourquoi ce choix ?" n'est pas ici, c'est une dette 
   - stack : Next.js 16, Tailwind CSS v4, axios, TanStack Query, shadcn/ui, zod, Vitest et Testing Library ;
   - outillage et déploiement : npm, `next start`, avec une réécriture de `/api/review` vers FastAPI (une seule origine, pas de CORS) ;
   - le validateur lit les extraits de Qdrant et suit un lien vers la source ; les PDF locaux ne sont pas servis.
-- **Mise en œuvre en 10 commits.** Le premier ajoute le modèle de données, l'entrée `reset_by_ingestion` et le script de reprise ; le deuxième, la recopie des statuts dans Qdrant et la réconciliation ; le troisième, l'application de validation, les comptes (`scripts/reviewers.py`) et les sessions ; le quatrième, les routes des documents (liste, fiche, extraits, décision, commentaire, nouvelle recopie).
+- **Mise en œuvre en 10 commits.** Le premier ajoute le modèle de données, l'entrée `reset_by_ingestion` et le script de reprise ; le deuxième, la recopie des statuts dans Qdrant et la réconciliation ; le troisième, l'application de validation, les comptes (`scripts/reviewers.py`) et les sessions ; le quatrième, les routes des documents (liste, fiche, extraits, décision, commentaire, nouvelle recopie) ; le cinquième, le squelette du front.
 - **Précisions de mise en œuvre** (2026-12-07) :
   - aucune variable d'environnement nouvelle : le port se choisit au lancement (8001 en développement), et le cookie est `Secure` dès que `ENVIRONMENT` n'est pas `development` ;
   - la limite de tentatives compte par adresse, prise dans `X-Forwarded-For` posé par Next.js. C'est acceptable parce que l'API n'est joignable que par le front, et qu'une clé de 256 bits ne se devine pas ;
   - le compte est relu à chaque requête, si bien qu'un compte désactivé perd ses sessions ouvertes ; Redis ne garde que l'empreinte de l'identifiant de session ;
   - une décision identique au statut en place est acceptée : c'est ainsi que le référent valide un document validé par le responsable du projet ;
   - les extraits d'un document sont lus en entier dans Qdrant puis triés par `chunk_index`, qui n'a pas d'index de tri ; un document compte au plus quelques centaines d'extraits ;
-  - le type (fiche Web ou PDF) se déduit de l'URL source, `source_documents` ne le stockant pas.
+  - le type (fiche Web ou PDF) se déduit de l'URL source, `source_documents` ne le stockant pas ;
+  - front créé par `create-next-app` 16.5.1. Tailwind passe par `@tailwindcss/turbopack`, réglage par défaut de cette version, au lieu de `@tailwindcss/postcss` ;
+  - shadcn/ui (base Radix, style nova) ajoute `radix-ui`, `lucide-react`, `class-variance-authority`, `tw-animate-css` et `shadcn`, dont la feuille de style est importée. Il ajoute aussi `cn`, qui remplace `clsx` et `tailwind-merge` : même dépôt (shadcn-ui/cn) et même mainteneur que shadcn, sans script d'installation ;
+  - `@types/node` passe en version 22, exigée par Vitest 5 et conforme au Node utilisé ; `@testing-library/dom` est requis par Testing Library pour React ;
+  - polices du système plutôt que Google Fonts : rien à télécharger au build ;
+  - la réécriture de Next.js relaie le chemin, les cookies et les en-têtes, mais n'ajoute pas `X-Forwarded-For` ; elle transmet celui que pose un proxy placé devant (vérifié le 2026-12-07). Sans un tel proxy, l'API voit toutes les connexions venir de Next.js, et la limite de tentatives devient commune à tous les validateurs.
 
 **Conséquences** :
 - Le CDC §7.6 devient vérifiable document par document, avec la trace de chaque décision.

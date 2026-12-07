@@ -40,6 +40,10 @@ Assistant WhatsApp d'information et d'orientation sur le **diabète** et l'**hyp
   ```powershell
   .venv\Scripts\python.exe -m uvicorn app.review_main:app --port 8001
   ```
+- Front de validation (Next.js 16, dossier [`frontend/`](frontend/README.md), Node 22 ou plus) : il relaie `/api/review` vers le port 8001.
+  ```powershell
+  cd frontend; npm install; npm run dev
+  ```
 - Tests (unitaires, et intégration contre le Redis et le Qdrant locaux, ignorée s'ils sont arrêtés ; Qdrant dans une collection temporaire) :
   ```powershell
   .venv\Scripts\python.exe -m pytest
@@ -53,7 +57,7 @@ Assistant WhatsApp d'information et d'orientation sur le **diabète** et l'**hyp
 - Timeline d'un message dans MongoDB : `logs.find({"message_id": "<wamid>"})`. Les événements sont écrits par lots (buffer, CDC §9.4).
 
 ## Validation du corpus (ADR-027, en cours)
-- Application FastAPI distincte (`app.review_main:app`), sans broker ni webhook : MongoDB (`source_documents`, `document_reviews`, `reviewers`, `logs`), Redis et Qdrant. Le front Next.js l'atteindra par une réécriture de `/api/review`.
+- Application FastAPI distincte (`app.review_main:app`), sans broker ni webhook : MongoDB (`source_documents`, `document_reviews`, `reviewers`, `logs`), Redis et Qdrant. Le front Next.js ([`frontend/`](frontend/README.md)) l'atteint par une réécriture de `/api/review` (`REVIEW_API_URL`, lue au build).
 - Comptes des validateurs, réservés au responsable du projet. La clé d'accès s'affiche une seule fois ; seul son SHA-256 est stocké :
   ```powershell
   .venv\Scripts\python.exe -m scripts.reviewers add --name "Nom affiché" --role medical_referent

@@ -23,13 +23,13 @@ Ce document décrit ce qui est réellement construit, pour le comparer au cahier
 | Commandes AIDE, MENU, STOP | Réalisé ; STOP archive l'historique | ADR-020, ADR-024 |
 | Accusé de lecture et indicateur d'écriture | Réalisé | ADR-025, ADR-026 |
 | Orientation vers des structures de santé (`health_facilities`) | Non réalisé : collection prévue, vide, aucun outil | CDC Q7, Q8 |
-| Interface de validation des documents du corpus | En cours : API complète faite (historique, reprise des statuts, recopie dans Qdrant, connexion, documents, extraits, décisions) ; front Next.js à venir | ADR-027 |
+| Interface de validation des documents du corpus | En cours : API complète faite (historique, reprise des statuts, recopie dans Qdrant, connexion, documents, extraits, décisions) ; squelette du front Next.js fait, écrans à venir | ADR-027 |
 | Autre interface d'administration | Non réalisé : scripts en ligne de commande | — |
 
 ## 2. Architecture
 
 - **Web** : FastAPI. Il vérifie la signature Meta, déduplique (Redis, 7 jours), dépose le contenu du message dans Redis (24 h) et met en file Taskiq. Pour une note vocale, seul l'identifiant du média est déposé. Le webhook commande aussi la suppression des médias envoyés une fois la note remise. (ADR-001, ADR-003, ADR-019)
-- **Validation du corpus** : une application FastAPI distincte (`app.review_main`), sur un port non exposé par le tunnel public, avec des comptes de validateurs à clé personnelle et des sessions dans Redis. (ADR-027)
+- **Validation du corpus** : une application FastAPI distincte (`app.review_main`), sur un port non exposé par le tunnel public, avec des comptes de validateurs à clé personnelle et des sessions dans Redis. Un front Next.js 16 (`frontend/`, Node) la relaie par une réécriture de `/api/review`. (ADR-027)
 - **Worker** : un processus Taskiq exécute un graphe LangGraph. Un verrou Redis par utilisateur répond à ses messages dans l'ordre, et chaque appel externe a ses nouvelles tentatives bornées. (ADR-020)
 - **Modèles** :
   - Anthropic Haiku 5.5 pour le français et l'anglais (tri, reformulation, génération, réponses conversationnelles), et pour le tri des messages écrits en wolof qui ne sont pas des questions de santé ;
@@ -120,6 +120,7 @@ Ce document décrit ce qui est réellement construit, pour le comparer au cahier
 ## 8. Configuration
 
 - **Variables** : dans `.env`, sur le modèle de `.env.example`, qui liste toutes les variables lues par l'application (`app/core/config.py`), avec des valeurs d'exemple pour les secrets.
+- **Front de validation** : `frontend/.env.example` liste `REVIEW_API_URL`, l'adresse de l'API de validation, lue au build (ADR-027).
 - **Clés externes** : Anthropic, Voyage, Qdrant, MongoDB, Meta, ElevenLabs et Gemini.
 - **Comportement sans clé** :
   - sans clé ElevenLabs, une note vocale reçoit « format non pris en charge » ;
@@ -150,7 +151,8 @@ Ce document décrit ce qui est réellement construit, pour le comparer au cahier
 - Interface de validation du corpus (ADR-027) :
   - lancer une fois `scripts.backfill_review_history --apply` sur le cluster Atlas ;
   - créer les comptes des validateurs (`scripts.reviewers add`) ;
-  - front Next.js ;
+  - écrans du front Next.js (connexion, liste, fiche, décision) ;
+  - en production, un proxy devant Next.js doit poser `X-Forwarded-For`, sans quoi la limite de tentatives de connexion est commune à tous les validateurs ;
   - hébergement du front (Node) à choisir.
 - Relecture du wolof par un locuteur : réponses de Gemini, messages standards traduits, accueil.
 - `emergency_contacts` à remplir avec des numéros vérifiés ; `health_facilities` et l'orientation à construire (CDC Q7, Q8).
