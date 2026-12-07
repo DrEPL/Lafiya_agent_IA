@@ -66,7 +66,7 @@ Assistant WhatsApp d'information et d'orientation sur le **diabète** et l'**hyp
 - Connexion :
   - `POST /api/review/auth/login` avec la clé ouvre une session dans Redis pendant 8 h ; le cookie de session est `HttpOnly`, `SameSite=Strict`, et `Secure` hors développement ;
   - toute requête qui modifie quelque chose exige l'en-tête `X-CSRF-Token`, copie du cookie `review_csrf` ;
-  - après 5 échecs en 15 minutes, une adresse est bloquée (429).
+  - après 5 échecs en 15 minutes, une adresse est bloquée (429). L'adresse est la dernière de `X-Forwarded-For`, que doit ajouter le proxy placé devant Next.js en production ; sans proxy, la limite est commune à tous les validateurs.
 - Routes de connexion : `POST /api/review/auth/login`, `POST /api/review/auth/logout`, `GET /api/review/auth/me`.
 - Routes des documents (`/api/review/documents`) :
   - `GET` : liste triée (en attente, correction demandée, validés à relire par le référent, puis les autres), compteurs par statut, filtres `status`, `language`, `kind` (`web` ou `pdf`) et `q` (titre) ;

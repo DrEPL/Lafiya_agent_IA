@@ -2,8 +2,9 @@
 
 import httpx
 import pytest
+from fastapi import Request
 
-from app.api.review_deps import CSRF_COOKIE, CSRF_HEADER, SESSION_COOKIE
+from app.api.review_deps import CSRF_COOKIE, CSRF_HEADER, SESSION_COOKIE, client_address
 from app.core.config import Settings, get_settings
 from app.core.logging import event_logger
 from app.main import app as webhook_app
@@ -118,22 +119,50 @@ async def test_login_is_blocked_after_five_failures(
     assert fake_redis.ttl[counters[0]] == review_auth.LOGIN_WINDOW_SECONDS
 
 
-async def test_failures_are_counted_per_forwarded_address(
+async def login_from(client: httpx.AsyncClient, forwarded: str, key: str = KEY) -> httpx.Response:
+    return await client.post(
+        "/api/review/auth/login", json={"key": key}, headers={"X-Forwarded-For": forwarded}
+    )
+
+
+async def test_failures_are_counted_per_address_added_by_the_proxy(
     review_client: httpx.AsyncClient, directory: FakeDirectory
 ) -> None:
     directory.add(KEY)
+    # Le proxy devant Next.js ajoute l'adresse qu'il voit en fin de liste
     for _ in range(review_auth.MAX_LOGIN_FAILURES):
-        await review_client.post(
-            "/api/review/auth/login",
-            json={"key": "mauvaise-cle"},
-            headers={"X-Forwarded-For": "198.51.100.7, 10.0.0.1"},
-        )
+        await login_from(review_client, "198.51.100.7, 203.0.113.50", "mauvaise-cle")
 
-    other = await review_client.post(
-        "/api/review/auth/login", json={"key": KEY}, headers={"X-Forwarded-For": "203.0.113.9"}
-    )
+    assert (await login_from(review_client, "203.0.113.50")).status_code == 429
+    assert (await login_from(review_client, "203.0.113.9")).status_code == 200
 
-    assert other.status_code == 200
+
+async def test_forged_first_address_does_not_escape_the_limit(
+    review_client: httpx.AsyncClient, directory: FakeDirectory
+) -> None:
+    directory.add(KEY)
+    for attempt in range(review_auth.MAX_LOGIN_FAILURES):
+        await login_from(review_client, f"192.0.2.{attempt}, 203.0.113.50", "mauvaise-cle")
+
+    response = await login_from(review_client, "192.0.2.99, 203.0.113.50")
+
+    assert response.status_code == 429
+
+
+@pytest.mark.parametrize(
+    ("forwarded", "expected"),
+    [
+        (None, "127.0.0.1"),
+        ("203.0.113.50", "203.0.113.50"),
+        ("198.51.100.7, 203.0.113.50", "203.0.113.50"),
+        ("198.51.100.7, ", "127.0.0.1"),
+    ],
+)
+def test_client_address_takes_last_forwarded_entry(forwarded: str | None, expected: str) -> None:
+    headers = [(b"x-forwarded-for", forwarded.encode())] if forwarded is not None else []
+    request = Request({"type": "http", "headers": headers, "client": ("127.0.0.1", 50000)})
+
+    assert client_address(request) == expected
 
 
 async def test_successful_login_clears_failures(

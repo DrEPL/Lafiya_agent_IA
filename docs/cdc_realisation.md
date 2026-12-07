@@ -152,7 +152,7 @@ Ce document décrit ce qui est réellement construit, pour le comparer au cahier
   - lancer une fois `scripts.backfill_review_history --apply` sur le cluster Atlas ;
   - créer les comptes des validateurs (`scripts.reviewers add`) ;
   - écrans du front Next.js (connexion, liste, fiche, décision) ;
-  - en production, un proxy devant Next.js doit poser `X-Forwarded-For`, sans quoi la limite de tentatives de connexion est commune à tous les validateurs ;
+  - en production, un proxy devant Next.js doit ajouter l'adresse du client en fin de `X-Forwarded-For` (l'API lit la dernière), sans quoi la limite de tentatives de connexion est commune à tous les validateurs ;
   - hébergement du front (Node) à choisir.
 - Relecture du wolof par un locuteur : réponses de Gemini, messages standards traduits, accueil.
 - `emergency_contacts` à remplir avec des numéros vérifiés ; `health_facilities` et l'orientation à construire (CDC Q7, Q8).

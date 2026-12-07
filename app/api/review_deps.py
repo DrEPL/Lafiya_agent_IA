@@ -75,12 +75,18 @@ class ReviewerContext:
 def client_address(request: Request) -> str:
     """Adresse du client, pour la limite de tentatives.
 
-    L'API n'est joignable que par la réécriture de Next.js (port non exposé) :
-    la première adresse de X-Forwarded-For est celle du navigateur.
+    L'API n'est joignable que par la réécriture de Next.js (port non exposé).
+    Next.js transmet X-Forwarded-For sans y ajouter d'adresse. Le proxy placé
+    devant lui ajoute l'adresse qu'il voit en fin de liste : la dernière
+    adresse est donc la seule fiable, les précédentes viennent du client et
+    peuvent être inventées. Sans proxy devant Next.js, l'en-tête manque et
+    l'adresse vue est celle de Next.js : la limite devient commune (ADR-027).
     """
     forwarded = request.headers.get("x-forwarded-for")
     if forwarded:
-        return forwarded.split(",")[0].strip()
+        last = forwarded.split(",")[-1].strip()
+        if last:
+            return last
     return request.client.host if request.client else "unknown"
 
 
