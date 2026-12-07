@@ -23,7 +23,7 @@ Ce document décrit ce qui est réellement construit, pour le comparer au cahier
 | Commandes AIDE, MENU, STOP | Réalisé ; STOP archive l'historique | ADR-020, ADR-024 |
 | Accusé de lecture et indicateur d'écriture | Réalisé | ADR-025, ADR-026 |
 | Orientation vers des structures de santé (`health_facilities`) | Non réalisé : collection prévue, vide, aucun outil | CDC Q7, Q8 |
-| Interface de validation des documents du corpus | En cours : historique des décisions et reprise des statuts faits, API et front Next.js à venir | ADR-027 |
+| Interface de validation des documents du corpus | En cours : historique des décisions, reprise des statuts et recopie dans Qdrant faits ; API et front Next.js à venir | ADR-027 |
 | Autre interface d'administration | Non réalisé : scripts en ligne de commande | — |
 
 ## 2. Architecture
@@ -103,7 +103,8 @@ Ce document décrit ce qui est réellement construit, pour le comparer au cahier
 - **Statuts et historique** (ADR-027) :
   - statuts `pending`, `validated`, `rejected` et `changes_requested` ; seul `validated` sert au RAG ;
   - chaque décision et chaque remise en attente par l'ingestion sont tracées dans `document_reviews`, en ajout seul ;
-  - les statuts posés à la main sont rattachés au responsable du projet par `scripts/backfill_review_history.py`.
+  - les statuts posés à la main sont rattachés au responsable du projet par `scripts/backfill_review_history.py` ;
+  - MongoDB fait foi : le statut est recopié dans Qdrant sans réingestion, et une réconciliation (`scripts/sync_statuses.py`) termine chaque ingestion.
 - **Recherche** : extraits `validated` en français et en anglais, seuil provisoire de 0,50 (à recalibrer).
 
 ## 7. Évaluation (CDC §13)
@@ -147,7 +148,7 @@ Ce document décrit ce qui est réellement construit, pour le comparer au cahier
   - message d'accueil.
 - Interface de validation du corpus (ADR-027) :
   - lancer une fois `scripts.backfill_review_history --apply` sur le cluster Atlas ;
-  - API de validation, recopie immédiate des statuts dans Qdrant, front Next.js ;
+  - API de validation et front Next.js ;
   - hébergement du front (Node) à choisir.
 - Relecture du wolof par un locuteur : réponses de Gemini, messages standards traduits, accueil.
 - `emergency_contacts` à remplir avec des numéros vérifiés ; `health_facilities` et l'orientation à construire (CDC Q7, Q8).

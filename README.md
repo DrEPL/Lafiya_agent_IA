@@ -106,7 +106,11 @@ Assistant WhatsApp d'information et d'orientation sur le **diabète** et l'**hyp
 - Validation médicale : le statut de chaque document est stocké dans `source_documents`.
   - `pending` à la création ou quand le contenu change ; `validated`, `rejected` ou `changes_requested` (correction demandée) par un validateur (ADR-027).
   - Seuls les chunks `validated` sont interrogés.
-  - Un changement de statut n'atteint Qdrant qu'à l'ingestion suivante (ADR-006, ADR-013), en attendant l'interface de validation (ADR-027, en cours).
+  - MongoDB fait foi ; le statut est recopié sur les points Qdrant du document sans recalcul d'embedding, et `index_sync` dit si la recopie a réussi (ADR-027).
+  - Chaque ingestion se termine par une réconciliation de tous les statuts. Après une panne de Qdrant, la relancer à la main :
+    ```powershell
+    .venv\Scripts\python.exe -m scripts.sync_statuses
+    ```
   - Chaque décision et chaque remise en attente par l'ingestion sont tracées dans `document_reviews`, en ajout seul (ADR-027).
   - État au 2026-12-02, sur le nouveau cluster Atlas : 35 documents `validated` par décision du responsable du projet, dont 10 encore à relire par le référent médical, et 12 `rejected` (ADR-023).
 - Reprise de ces statuts posés à la main (une fois, idempotent) : rattachement au responsable du projet et entrée d'historique, sans changer le statut. Sans `--apply`, le script compte seulement les documents concernés :

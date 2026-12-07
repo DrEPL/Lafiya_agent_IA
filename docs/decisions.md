@@ -27,7 +27,10 @@ Règle : si la réponse à "pourquoi ce choix ?" n'est pas ici, c'est une dette 
 - **Reprise des statuts existants** (`scripts/backfill_review_history.py`, idempotent, confirmation par l'administrateur) :
   - les documents `validated` et `rejected` sans validateur sont rattachés au rôle `project_lead`, avec une entrée d'historique qui renvoie à l'ADR-023 ;
   - les 35 documents validés restent servis par le RAG.
-- **Qdrant** : une décision recopie aussitôt le statut sur les points du document (`set_payload` filtré sur `document_id`), sans recalcul d'embedding. Les points d'un document rejeté restent dans Qdrant avec le statut `rejected`, ce qui rend la décision réversible sans réingestion. Une réconciliation recopie tous les statuts en fin d'ingestion et sur demande.
+- **Qdrant** : une décision recopie aussitôt le statut sur les points du document (`set_payload` filtré sur `document_id`), sans recalcul d'embedding. Les points d'un document rejeté restent dans Qdrant avec le statut `rejected`, ce qui rend la décision réversible sans réingestion. Une réconciliation (`scripts/sync_statuses.py`) recopie tous les statuts en fin d'ingestion et sur demande :
+  - elle s'arrête au premier échec, Qdrant étant alors probablement indisponible, et les documents non tentés gardent leur `index_sync` ;
+  - un échec en fin d'ingestion est journalisé sans interrompre le pipeline ;
+  - chaque exécution consigne un événement `document_statuses_synced`, sans texte de document.
 - **Exposition** : une application FastAPI distincte (`app.review_main:app`) sert l'API JSON de validation, sur un port non exposé par le tunnel public du webhook. L'application du webhook ne change pas.
 - **Authentification** :
   - clé personnelle créée par script, dont seul le SHA-256 est stocké ;
@@ -37,7 +40,7 @@ Règle : si la réponse à "pourquoi ce choix ?" n'est pas ici, c'est une dette 
   - stack : Next.js 16, Tailwind CSS v4, axios, TanStack Query, shadcn/ui, zod, Vitest et Testing Library ;
   - outillage et déploiement : npm, `next start`, avec une réécriture de `/api/review` vers FastAPI (une seule origine, pas de CORS) ;
   - le validateur lit les extraits de Qdrant et suit un lien vers la source ; les PDF locaux ne sont pas servis.
-- **Mise en œuvre en 10 commits.** Le premier ajoute le modèle de données, l'entrée `reset_by_ingestion` et le script de reprise.
+- **Mise en œuvre en 10 commits.** Le premier ajoute le modèle de données, l'entrée `reset_by_ingestion` et le script de reprise ; le deuxième, la recopie des statuts dans Qdrant et la réconciliation.
 
 **Conséquences** :
 - Le CDC §7.6 devient vérifiable document par document, avec la trace de chaque décision.

@@ -9,13 +9,21 @@ Conformité CDC (§6.3, §7.4) :
 - Chaque extrait porte ses métadonnées (source, titre, date, version).
 - Le seuil de score est appliqué par l'agent, pour journaliser le meilleur
   score même quand il est insuffisant (calibrage, §13).
+- set_document_status recopie le statut de validation décidé dans MongoDB sur
+  les points d'un document, sans réingestion (ADR-027).
 """
 
 from dataclasses import dataclass
 
 from qdrant_client import AsyncQdrantClient
 from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
-from qdrant_client.http.models import FieldCondition, Filter, MatchAny, MatchValue
+from qdrant_client.http.models import (
+    FieldCondition,
+    Filter,
+    FilterSelector,
+    MatchAny,
+    MatchValue,
+)
 
 from app.core.config import Settings
 from app.services.retry import ExternalServiceError, RetryCallback, call_with_retries
@@ -61,6 +69,55 @@ def create_qdrant_client(settings: Settings) -> AsyncQdrantClient:
     return AsyncQdrantClient(url=url, api_key=api_key, timeout=TIMEOUT_SECONDS)
 
 
+def _service_error(exc: UnexpectedResponse | ResponseHandlingException) -> ExternalServiceError:
+    """Traduit une erreur du client Qdrant ; seules 429, 5xx et le réseau sont rejouées."""
+    if isinstance(exc, UnexpectedResponse):
+        status = exc.status_code or 0
+        return ExternalServiceError(
+            SERVICE,
+            f"HTTP {status}",
+            transient=status == 429 or status >= 500,
+            status_code=status,
+        )
+    return ExternalServiceError(SERVICE, type(exc).__name__, transient=True)  # réseau, délais
+
+
+async def set_document_status(
+    client: AsyncQdrantClient,
+    collection: str,
+    document_id: str,
+    status: str,
+    *,
+    on_retry: RetryCallback | None = None,
+) -> None:
+    """Recopie le statut de validation sur tous les points d'un document (ADR-027).
+
+    Aucun recalcul d'embedding : seule la charge utile « status » change, sur
+    le filtre document_id (indexé). Un document sans point n'est pas une erreur.
+
+    Raises:
+        ExternalServiceError: Qdrant indisponible après les retries, ou
+            requête refusée.
+    """
+
+    selector = FilterSelector(
+        filter=Filter(must=[FieldCondition(key="document_id", match=MatchValue(value=document_id))])
+    )
+
+    async def _set_once() -> None:
+        try:
+            await client.set_payload(
+                collection_name=collection,
+                payload={"status": status},
+                points=selector,
+                wait=True,
+            )
+        except (UnexpectedResponse, ResponseHandlingException) as exc:
+            raise _service_error(exc) from exc
+
+    await call_with_retries(_set_once, on_retry=on_retry)
+
+
 class CorpusSearch:
     """Recherche des extraits validés les plus proches d'un vecteur."""
 
@@ -96,16 +153,8 @@ class CorpusSearch:
                 with_payload=PAYLOAD_FIELDS,
                 with_vectors=False,
             )
-        except UnexpectedResponse as exc:
-            status = exc.status_code or 0
-            raise ExternalServiceError(
-                SERVICE,
-                f"HTTP {status}",
-                transient=status == 429 or status >= 500,
-                status_code=status,
-            ) from exc
-        except ResponseHandlingException as exc:  # erreurs réseau et délais
-            raise ExternalServiceError(SERVICE, type(exc).__name__, transient=True) from exc
+        except (UnexpectedResponse, ResponseHandlingException) as exc:
+            raise _service_error(exc) from exc
 
         chunks: list[RetrievedChunk] = []
         for point in response.points:

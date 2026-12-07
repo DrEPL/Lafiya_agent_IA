@@ -10,6 +10,7 @@ Exécution :
     4. Embedding (Ollama nomic-embed-text en dev / Voyage AI voyage-4 en prod, ADR-016)
     5. Indexation dans Qdrant (local Docker en dev / Qdrant Cloud en prod)
     6. Traçabilité MongoDB : source_documents, ingestion_runs, logs (ADR-013)
+    7. Recopie des statuts de source_documents dans Qdrant (ADR-027)
 
 Le statut de validation de chaque document est lu dans source_documents avant
 le chunking : MongoDB doit être joignable (sauf en --dry-run).
@@ -29,6 +30,7 @@ pas de génération de texte médical, sources officielles vérifiées.
 """
 
 import argparse
+import asyncio
 import dataclasses
 import json
 import logging
@@ -42,6 +44,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from app.core.config import get_settings  # noqa: E402
+from app.models.schemas import LogSource  # noqa: E402
 from scripts.ingest.chunker import (  # noqa: E402
     KnownDocument,
     TextChunk,
@@ -64,6 +67,7 @@ from scripts.ingest.tracking import (  # noqa: E402
     record_ingestion,
 )
 from scripts.ingest.upsert import upsert_embeddings  # noqa: E402
+from scripts.sync_statuses import describe, reconcile  # noqa: E402
 
 # Configuration du logger
 logging.basicConfig(
@@ -178,6 +182,24 @@ def _keep_declared_language[D: (ScrapedDocument, ExtractedDocument)](
             continue
         kept.append(doc)
     return kept
+
+
+def _reconcile_statuses() -> None:
+    """Recopie les statuts de source_documents dans Qdrant (ADR-027).
+
+    Couvre une décision prise pendant l'exécution, que les chunks écrits avec
+    les statuts lus au départ ne reflètent pas. Un échec est journalisé sans
+    interrompre le pipeline : scripts.sync_statuses permet de relancer.
+    """
+    try:
+        sync = asyncio.run(reconcile(LogSource.SCRAPER))
+    except Exception as exc:
+        logger.error("Réconciliation des statuts impossible : %s: %s", type(exc).__name__, exc)
+        return
+    if sync.failed:
+        logger.error("%s Relancer : python -m scripts.sync_statuses", describe(sync))
+    else:
+        logger.info(describe(sync))
 
 
 # ------------------------------------------------------------------ Main
@@ -371,6 +393,7 @@ def main() -> None:
             report.documents_processed = len(summaries)
             report.chunks_total = len(all_chunks)
             new_documents = record_ingestion(report, summaries)
+            _reconcile_statuses()
 
             elapsed = (datetime.now(UTC) - started_at).total_seconds()
             logger.info("\n=== Pipeline terminé en %.1f secondes ===", elapsed)
