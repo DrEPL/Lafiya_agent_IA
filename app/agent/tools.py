@@ -37,6 +37,17 @@ from app.agent.delivery import TEXT, VOICE, Outgoing, deliver
 from app.agent.guardrail import check_answer
 from app.agent.messages import StandardMessage, render
 from app.agent.prompts import NO_ANSWER_MARKER, format_extracts
+from app.agent.prompts.tools import (
+    NO_NEW_EXTRACT,
+    PROFILE_GENDER_DESCRIPTION,
+    PROFILE_LANGUAGE_DESCRIPTION,
+    PROFILE_TOOL_DESCRIPTION,
+    SEARCH_QUERY_DESCRIPTION,
+    SEARCH_TOOL_DESCRIPTION,
+    SEND_TEXT_ARG_DESCRIPTION,
+    SEND_TEXT_DESCRIPTION,
+    SEND_VOICE_DESCRIPTION,
+)
 from app.agent.state import AgentDeps, AgentStore, Embedder, Route, Searcher
 from app.core.logging import event_logger
 from app.models.schemas import LogLevel
@@ -51,8 +62,6 @@ PROFILE_TOOL_NAME = "save_user_profile"
 # Outils proposés seulement pour une note vocale (ADR-025)
 VOICE_TOOL_NAMES = frozenset({SEND_VOICE_TOOL_NAME, SEND_TEXT_TOOL_NAME, PROFILE_TOOL_NAME})
 MAX_SENT_CHARS = 1500
-# Texte renvoyé au modèle quand la recherche n'apporte aucun extrait nouveau
-NO_NEW_EXTRACT = "Aucun nouvel extrait pertinent. Réponds avec les extraits déjà fournis."
 
 
 @dataclass(frozen=True)
@@ -105,9 +114,7 @@ class SearchCorpusArgs(BaseModel):
     query: str = Field(
         min_length=3,
         max_length=MAX_QUERY_CHARS,
-        description=(
-            "Requête de recherche courte, en français ou en anglais, sans nom ni détail personnel"
-        ),
+        description=SEARCH_QUERY_DESCRIPTION,
     )
 
 
@@ -119,12 +126,7 @@ class SearchCorpusTool:
     """
 
     name: str = SEARCH_TOOL_NAME
-    description: str = (
-        "Recherche d'autres extraits validés de documents de l'OMS sur le "
-        "diabète, l'hypertension artérielle et leurs facteurs de risque. À "
-        "utiliser seulement si les extraits déjà fournis ne permettent pas de "
-        "répondre."
-    )
+    description: str = SEARCH_TOOL_DESCRIPTION
     args_model: type[BaseModel] = SearchCorpusArgs
 
     def __init__(
@@ -159,7 +161,7 @@ class SendArgs(BaseModel):
     text: str = Field(
         min_length=1,
         max_length=MAX_SENT_CHARS,
-        description="Réponse complète à envoyer à la personne, rédigée selon les règles",
+        description=SEND_TEXT_ARG_DESCRIPTION,
     )
 
 
@@ -238,13 +240,11 @@ class SendTool:
 class SaveUserProfileArgs(BaseModel):
     gender: Literal["female", "male"] | None = Field(
         default=None,
-        description=("Seulement si la personne a dit explicitement être une femme ou un homme"),
+        description=PROFILE_GENDER_DESCRIPTION,
     )
     preferred_language: Literal["fr", "en", "wo"] | None = Field(
         default=None,
-        description=(
-            "Seulement si la personne a demandé explicitement à être répondue dans cette langue"
-        ),
+        description=PROFILE_LANGUAGE_DESCRIPTION,
     )
 
 
@@ -252,12 +252,7 @@ class SaveUserProfileTool:
     """Enregistre les choix exprimés par la personne (ADR-025)."""
 
     name: str = PROFILE_TOOL_NAME
-    description: str = (
-        "Enregistre la langue de réponse que la personne vient de demander "
-        "explicitement (« réponds-moi en wolof »), ou le genre qu'elle vient "
-        "d'indiquer explicitement. Parler une langue n'est pas une demande. Ne "
-        "jamais déduire le genre de la voix, du prénom ou du style."
-    )
+    description: str = PROFILE_TOOL_DESCRIPTION
     args_model: type[BaseModel] = SaveUserProfileArgs
 
     def __init__(self, store: AgentStore) -> None:
@@ -308,10 +303,7 @@ def build_tools(deps: AgentDeps) -> Sequence[AgentTool]:
                     deps,
                     SEND_VOICE_TOOL_NAME,
                     VOICE,
-                    (
-                        "Envoie la réponse en note vocale. Réponse courte et orale, contrôlée "
-                        "avant l'envoi ; un seul envoi par message."
-                    ),
+                    SEND_VOICE_DESCRIPTION,
                 )
             )
         tools.append(
@@ -319,10 +311,7 @@ def build_tools(deps: AgentDeps) -> Sequence[AgentTool]:
                 deps,
                 SEND_TEXT_TOOL_NAME,
                 TEXT,
-                (
-                    "Envoie la réponse par écrit, si la personne le demande. Réponse "
-                    "contrôlée avant l'envoi ; un seul envoi par message."
-                ),
+                SEND_TEXT_DESCRIPTION,
             )
         )
         tools.append(SaveUserProfileTool(deps.store))
