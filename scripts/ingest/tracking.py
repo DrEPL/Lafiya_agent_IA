@@ -2,6 +2,8 @@
 
 Conformité CDC §7.3 (étape 13), §7.5, §7.6, §8.1, §9.2 et ADR-008, ADR-013 :
 - source_documents : un document par source, avec son statut de validation médicale ;
+- document_reviews : entrée reset_by_ingestion quand un contenu modifié repasse en
+  "pending" (ADR-027) ;
 - ingestion_runs   : un rapport par exécution du pipeline ;
 - logs             : événements document_ingested / document_failed (source "scraper").
 
@@ -19,16 +21,18 @@ from pymongo import AsyncMongoClient
 
 from app.core.config import get_settings
 from app.models.schemas import (
+    DocumentReview,
     IngestionRun,
     LogEntry,
     LogLevel,
     LogSource,
+    ReviewAction,
     SourceDocument,
     ValidationStatus,
 )
 from scripts.ingest.chunker import KnownDocument
 
-_MODELS = [SourceDocument, IngestionRun, LogEntry]
+_MODELS = [SourceDocument, DocumentReview, IngestionRun, LogEntry]
 
 
 @dataclass(frozen=True)
@@ -91,6 +95,37 @@ def load_known_documents() -> dict[str, KnownDocument]:
     return asyncio.run(_load_known_documents())
 
 
+def refresh_document(
+    document: SourceDocument, summary: DocumentSummary, now: datetime
+) -> DocumentReview | None:
+    """Met à jour un document connu avec le bilan de l'ingestion.
+
+    Si le contenu a changé, la décision précédente ne couvre plus ce texte : le
+    document repasse en "pending". La dernière décision (validated_*) reste en
+    place pour l'historique, et l'entrée reset_by_ingestion retournée est à
+    insérer après l'enregistrement du document (ADR-027).
+    """
+    reset: DocumentReview | None = None
+    if document.document_hash != summary.document_hash:
+        if document.status != ValidationStatus.PENDING and document.id is not None:
+            reset = DocumentReview(
+                document_id=document.id,
+                source_url=document.source_url,
+                action=ReviewAction.RESET_BY_INGESTION,
+                from_status=document.status,
+                to_status=ValidationStatus.PENDING,
+                document_hash=summary.document_hash,
+                created_at=now,
+            )
+        document.status = ValidationStatus.PENDING
+    document.title = summary.title
+    document.language = summary.language
+    document.document_hash = summary.document_hash
+    document.chunk_count = summary.chunk_count
+    document.ingested_at = now
+    return reset
+
+
 async def _record(report: RunReport, summaries: list[DocumentSummary]) -> int:
     client = await _open()
     try:
@@ -114,16 +149,10 @@ async def _record(report: RunReport, summaries: list[DocumentSummary]) -> int:
                 await document.insert()
                 new_documents += 1
             else:
-                if document.document_hash != summary.document_hash:
-                    # Contenu modifié : la validation précédente ne couvre plus ce texte
-                    document.status = ValidationStatus.PENDING
-                    document.validated_at = None
-                document.title = summary.title
-                document.language = summary.language
-                document.document_hash = summary.document_hash
-                document.chunk_count = summary.chunk_count
-                document.ingested_at = now
+                reset = refresh_document(document, summary, now)
                 await document.save()
+                if reset is not None:
+                    await reset.insert()
 
             indexed = summary.chunk_count > 0
             log_buffer.append(

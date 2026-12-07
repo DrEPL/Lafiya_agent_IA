@@ -5,6 +5,50 @@ Règle : si la réponse à "pourquoi ce choix ?" n'est pas ici, c'est une dette 
 
 ---
 
+## 2026-12-07 — ADR-027 : Interface de validation des documents du corpus
+
+**Contexte** : Le CDC §7.6 interdit de servir un document sans validation par le référent médical. `source_documents` porte un statut, mais :
+- aucun outil ne permet au référent de relire un document et de décider ; les statuts actuels ont été posés à la main par le responsable du projet (ADR-023) ;
+- rien ne dit qui a décidé, quand, ni pourquoi ;
+- un changement de statut n'atteint Qdrant qu'à l'ingestion suivante (ADR-013).
+
+**Décision** (choix du responsable du projet le 2026-12-07) :
+- **Décision par document**, pas par extrait : c'est l'unité du `document_hash` et de l'ingestion. Un extrait fautif se signale par son numéro dans le commentaire.
+- **Statuts** : ajout de `changes_requested` (correction demandée). Comme `pending` et `rejected`, il exclut le document du RAG, y compris pour un document qui était validé (retrait immédiat).
+- **MongoDB fait foi.** Champs ajoutés à `source_documents` :
+  - `validated_by`, `validated_by_role`, `reviewed_hash`, `last_comment` décrivent la dernière décision humaine ;
+  - `index_sync` donne l'état de la recopie du statut dans Qdrant.
+
+  Quand l'ingestion repasse un document modifié en `pending`, ces champs restent en place : un `reviewed_hash` différent du `document_hash` signale un contenu modifié depuis la décision. `validated_at` n'est plus remis à vide.
+- **Historique** : nouvelle collection `document_reviews`, en ajout seul, jamais modifiée ni supprimée, sans texte de document. L'ingestion y écrit une entrée `reset_by_ingestion` quand elle repasse en `pending` un document qui ne l'était pas.
+- **Rôles** :
+  - `medical_referent` décide ;
+  - `project_lead` (le responsable du projet) décide aussi, mais ses validations restent marquées « à relire par le référent ».
+- **Reprise des statuts existants** (`scripts/backfill_review_history.py`, idempotent, confirmation par l'administrateur) :
+  - les documents `validated` et `rejected` sans validateur sont rattachés au rôle `project_lead`, avec une entrée d'historique qui renvoie à l'ADR-023 ;
+  - les 35 documents validés restent servis par le RAG.
+- **Qdrant** : une décision recopie aussitôt le statut sur les points du document (`set_payload` filtré sur `document_id`), sans recalcul d'embedding. Les points d'un document rejeté restent dans Qdrant avec le statut `rejected`, ce qui rend la décision réversible sans réingestion. Une réconciliation recopie tous les statuts en fin d'ingestion et sur demande.
+- **Exposition** : une application FastAPI distincte (`app.review_main:app`) sert l'API JSON de validation, sur un port non exposé par le tunnel public du webhook. L'application du webhook ne change pas.
+- **Authentification** :
+  - clé personnelle créée par script, dont seul le SHA-256 est stocké ;
+  - session dans Redis, cookie `HttpOnly` et `SameSite=Strict`, jeton anti-CSRF, limite de tentatives ;
+  - un ou deux validateurs, sans attribution de documents.
+- **Front** (`frontend/`, accord du responsable du projet pour une nouvelle stack JS) :
+  - stack : Next.js 16, Tailwind CSS v4, axios, TanStack Query, shadcn/ui, zod, Vitest et Testing Library ;
+  - outillage et déploiement : npm, `next start`, avec une réécriture de `/api/review` vers FastAPI (une seule origine, pas de CORS) ;
+  - le validateur lit les extraits de Qdrant et suit un lien vers la source ; les PDF locaux ne sont pas servis.
+- **Mise en œuvre en 10 commits.** Le premier ajoute le modèle de données, l'entrée `reset_by_ingestion` et le script de reprise.
+
+**Conséquences** :
+- Le CDC §7.6 devient vérifiable document par document, avec la trace de chaque décision.
+- Les 35 documents validés par le responsable du projet restent servis sans relecture du référent, comme depuis l'ADR-023 ; l'interface les place en tête de la liste à relire.
+- Nouvelle dépendance d'exploitation : Node pour servir le front. L'hébergement reste à choisir lors de la mise en service.
+- Le script de reprise doit être lancé une fois sur le cluster Atlas par le responsable du projet.
+
+**Décideurs** : DrEPL (développeur, responsable du projet) (2026-12-07).
+
+---
+
 ## 2026-12-03 — ADR-026 : Gemini traite le wolof, intentions conversationnelles, accusés de lecture
 
 **Contexte** : Les essais réels du 2026-12-03 ont montré quatre défauts :

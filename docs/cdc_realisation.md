@@ -2,7 +2,7 @@
 
 Ce document décrit ce qui est réellement construit, pour le comparer au cahier des charges de départ (CDC). Il est tenu à jour à chaque évolution. Le détail et la justification de chaque choix sont dans le [journal des décisions](decisions.md) (ADR).
 
-- **État au** : 2026-12-03 (ADR-001 à ADR-026).
+- **État au** : 2026-12-07 (ADR-001 à ADR-027).
 - **Statut** : prototype en test sur un numéro WhatsApp réel (+221), via un tunnel ngrok, sans mise en service.
 
 ---
@@ -23,7 +23,8 @@ Ce document décrit ce qui est réellement construit, pour le comparer au cahier
 | Commandes AIDE, MENU, STOP | Réalisé ; STOP archive l'historique | ADR-020, ADR-024 |
 | Accusé de lecture et indicateur d'écriture | Réalisé | ADR-025, ADR-026 |
 | Orientation vers des structures de santé (`health_facilities`) | Non réalisé : collection prévue, vide, aucun outil | CDC Q7, Q8 |
-| Interface d'administration | Non réalisé : scripts en ligne de commande | — |
+| Interface de validation des documents du corpus | En cours : historique des décisions et reprise des statuts faits, API et front Next.js à venir | ADR-027 |
+| Autre interface d'administration | Non réalisé : scripts en ligne de commande | — |
 
 ## 2. Architecture
 
@@ -99,6 +100,10 @@ Ce document décrit ce qui est réellement construit, pour le comparer au cahier
   - 24 guides PDF de l'OMS : 8 en français, 16 en anglais.
 - **12 documents `rejected`** (ADR-010, ADR-015, ADR-017, ADR-023).
 - **Validation médicale** : la validation a été prononcée par le responsable du projet ; 10 documents restent à relire par le référent médical.
+- **Statuts et historique** (ADR-027) :
+  - statuts `pending`, `validated`, `rejected` et `changes_requested` ; seul `validated` sert au RAG ;
+  - chaque décision et chaque remise en attente par l'ingestion sont tracées dans `document_reviews`, en ajout seul ;
+  - les statuts posés à la main sont rattachés au responsable du projet par `scripts/backfill_review_history.py`.
 - **Recherche** : extraits `validated` en français et en anglais, seuil provisoire de 0,50 (à recalibrer).
 
 ## 7. Évaluation (CDC §13)
@@ -140,6 +145,10 @@ Ce document décrit ce qui est réellement construit, pour le comparer au cahier
   - jeu d'évaluation ;
   - les 10 documents récents du corpus ;
   - message d'accueil.
+- Interface de validation du corpus (ADR-027) :
+  - lancer une fois `scripts.backfill_review_history --apply` sur le cluster Atlas ;
+  - API de validation, recopie immédiate des statuts dans Qdrant, front Next.js ;
+  - hébergement du front (Node) à choisir.
 - Relecture du wolof par un locuteur : réponses de Gemini, messages standards traduits, accueil.
 - `emergency_contacts` à remplir avec des numéros vérifiés ; `health_facilities` et l'orientation à construire (CDC Q7, Q8).
 - Offres payantes :

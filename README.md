@@ -103,7 +103,16 @@ Assistant WhatsApp d'information et d'orientation sur le **diabète** et l'**hyp
 - Contrôles de source (ADR-023) : le scraper ne télécharge que la version IRIS dans la langue déclarée au catalogue et journalise le titre IRIS ; l'ingestion écarte un document dont la langue détectée diffère de la langue déclarée. Avec `--skip-*`, titre, thème et langue viennent du catalogue, pas du cache. Ces contrôles ne remplacent pas la relecture du contenu par le référent médical.
 - Traçabilité dans MongoDB (ADR-013) : rapport d'exécution dans `ingestion_runs`, un document par source dans `source_documents`, événements `document_ingested` / `document_failed` dans `logs`. MongoDB doit être joignable, sauf en `--dry-run`.
 - `scraped_docs.json` et `extracted_docs.json` sont des caches du texte extrait, utilisés par les options `--skip-*`. Ce ne sont pas des journaux.
-- Validation médicale : le statut de chaque document est stocké dans `source_documents` (`pending` à la création ou quand le contenu change, `validated` ou `rejected` par le référent médical). Seuls les chunks `validated` sont destinés à être interrogés. Un changement de statut n'atteint Qdrant qu'à l'ingestion suivante (ADR-006, ADR-013). État au 2026-12-02, sur le nouveau cluster Atlas : 35 documents `validated` par décision du responsable du projet, dont 10 encore à relire par le référent médical, et 12 `rejected` (ADR-023).
+- Validation médicale : le statut de chaque document est stocké dans `source_documents`.
+  - `pending` à la création ou quand le contenu change ; `validated`, `rejected` ou `changes_requested` (correction demandée) par un validateur (ADR-027).
+  - Seuls les chunks `validated` sont interrogés.
+  - Un changement de statut n'atteint Qdrant qu'à l'ingestion suivante (ADR-006, ADR-013), en attendant l'interface de validation (ADR-027, en cours).
+  - Chaque décision et chaque remise en attente par l'ingestion sont tracées dans `document_reviews`, en ajout seul (ADR-027).
+  - État au 2026-12-02, sur le nouveau cluster Atlas : 35 documents `validated` par décision du responsable du projet, dont 10 encore à relire par le référent médical, et 12 `rejected` (ADR-023).
+- Reprise de ces statuts posés à la main (une fois, idempotent) : rattachement au responsable du projet et entrée d'historique, sans changer le statut. Sans `--apply`, le script compte seulement les documents concernés :
+  ```powershell
+  .venv\Scripts\python.exe -m scripts.backfill_review_history --apply
+  ```
 
 ## Documentation
 - [Journal des Décisions d'Architecture (ADR)](docs/decisions.md)

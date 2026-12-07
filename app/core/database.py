@@ -11,6 +11,7 @@ from app.core.config import Settings
 from app.models.schemas import (
     AnswerTrace,
     ConversationTurn,
+    DocumentReview,
     EmergencyContact,
     HealthFacility,
     InboundMessage,
@@ -29,6 +30,7 @@ DOCUMENT_MODELS = [
     AnswerTrace,
     ConversationTurn,
     SourceDocument,
+    DocumentReview,
     IngestionRun,
 ]
 

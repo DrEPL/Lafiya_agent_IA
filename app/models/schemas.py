@@ -9,6 +9,7 @@ Conformité CDC (§8.2) :
 - ConversationTurn : historique des échanges, pseudonyme, identifiants masqués,
   archivé et jamais supprimé (ADR-024).
 - SourceDocument : documents du corpus et statut de validation médicale (§7.6).
+- DocumentReview : historique des décisions de validation, en ajout seul (ADR-027).
 - IngestionRun : rapport de chaque exécution du pipeline d'ingestion (§7.5).
 """
 
@@ -16,7 +17,7 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Annotated
 
-from beanie import Document, Indexed
+from beanie import Document, Indexed, PydanticObjectId
 from pydantic import Field
 from pymongo import ASCENDING, DESCENDING, IndexModel
 
@@ -45,6 +46,7 @@ class LogSource(StrEnum):
     WORKER = "worker"
     SCRAPER = "scraper"
     SCHEDULER = "scheduler"
+    REVIEW = "review"  # validation des documents du corpus (ADR-027)
 
 
 class LogEntry(Document):
@@ -235,14 +237,34 @@ class ValidationStatus(StrEnum):
     PENDING = "pending"
     VALIDATED = "validated"
     REJECTED = "rejected"
+    # Correction demandée par le validateur : exclu du RAG comme pending (ADR-027)
+    CHANGES_REQUESTED = "changes_requested"
+
+
+class ReviewerRole(StrEnum):
+    MEDICAL_REFERENT = "medical_referent"
+    # Responsable du projet : ses validations restent à relire par le référent (ADR-027)
+    PROJECT_LEAD = "project_lead"
+
+
+class IndexSync(StrEnum):
+    """État de la recopie du statut d'un document dans Qdrant (ADR-027)."""
+
+    OK = "ok"
+    PENDING = "pending"
+    FAILED = "failed"
 
 
 class SourceDocument(Document):
     """Document source du corpus et son statut de validation médicale.
 
     L'ingestion crée chaque document en "pending" et le repasse en "pending"
-    si son contenu change. Seul le référent médical le passe en "validated"
-    ou "rejected" (CDC §7.6 : aucun document intégré sans validation).
+    si son contenu change. Seul un validateur le passe en "validated",
+    "rejected" ou "changes_requested" (CDC §7.6 : aucun document intégré sans
+    validation). Les champs validated_* décrivent la dernière décision humaine
+    et restent en place quand l'ingestion repasse le document en "pending" :
+    reviewed_hash différent de document_hash signale alors un contenu modifié
+    depuis cette décision (ADR-027).
     """
 
     source_url: Annotated[str, Indexed(unique=True)]
@@ -252,12 +274,51 @@ class SourceDocument(Document):
     document_hash: str
     license: str | None = None  # à relever document par document
     status: ValidationStatus = ValidationStatus.PENDING
-    validated_at: datetime | None = None  # validateur : rôle, pas de nom en dur
+    validated_at: datetime | None = None  # date de la dernière décision
+    validated_by: str | None = None  # identifiant du validateur, jamais son nom en dur
+    validated_by_role: ReviewerRole | None = None
+    reviewed_hash: str | None = None  # document_hash sur lequel porte la décision
+    last_comment: str | None = None
+    index_sync: IndexSync = IndexSync.OK
     chunk_count: int = 0  # chunks effectivement indexés dans Qdrant
     ingested_at: datetime = Field(default_factory=utcnow)
 
     class Settings:
         name = "source_documents"
+
+
+class ReviewAction(StrEnum):
+    VALIDATED = "validated"
+    REJECTED = "rejected"
+    CHANGES_REQUESTED = "changes_requested"
+    COMMENTED = "commented"
+    RESET_BY_INGESTION = "reset_by_ingestion"
+
+
+class DocumentReview(Document):
+    """Historique des décisions sur un document du corpus (ADR-027).
+
+    Ajout seul : une entrée n'est jamais modifiée ni supprimée. Les entrées
+    reset_by_ingestion n'ont pas de validateur. Aucun texte de document.
+    """
+
+    document_id: PydanticObjectId
+    source_url: str
+    action: ReviewAction
+    from_status: ValidationStatus | None = None  # inconnu pour une reprise (ADR-023)
+    to_status: ValidationStatus
+    document_hash: str
+    reviewer_id: str | None = None
+    reviewer_role: ReviewerRole | None = None
+    comment: str | None = None
+    chunk_refs: list[int] = Field(default_factory=list)
+    created_at: datetime = Field(default_factory=utcnow)
+
+    class Settings:
+        name = "document_reviews"
+        indexes = [
+            IndexModel([("document_id", ASCENDING), ("created_at", ASCENDING)]),
+        ]
 
 
 class IngestionRun(Document):
