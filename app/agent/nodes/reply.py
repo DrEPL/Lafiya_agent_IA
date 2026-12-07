@@ -6,15 +6,18 @@
   STOP : archivage de l'historique, puis suppression du profil et des états
   de messages, avant la confirmation, qui ne doit pas être envoyée si l'une
   de ces opérations échoue (ADR-024).
-- send : envoi du message d'accueil au premier contact, puis de la réponse.
+- send : envoi du message d'accueil au premier contact, puis de la réponse,
+  par app/agent/delivery.py. Réponse à une note vocale (ADR-025) : la réponse
+  est lue en note vocale, sauf le repli et les messages sur la note vocale
+  elle-même ; pour l'urgence et la détresse, le texte avec les numéros
+  vérifiés part d'abord, puis le message est lu. L'accueil reste écrit.
 """
 
+from app.agent.delivery import VOICE, Outgoing, deliver
 from app.agent.messages import StandardMessage, render
-from app.agent.nodes.common import log_step_failure, retry_logger
+from app.agent.nodes.common import log_step_failure
 from app.agent.state import AgentDeps, AgentState, Route
 from app.core.logging import event_logger
-from app.models.schemas import LogLevel
-from app.services.retry import ExternalServiceError
 from app.services.store import ContactInfo
 
 ROUTE_MESSAGES = {
@@ -29,7 +32,11 @@ ROUTE_MESSAGES = {
     Route.NEUTRAL: StandardMessage.NEUTRAL,
     Route.NO_SOURCE: StandardMessage.NO_SOURCE,
     Route.FALLBACK: StandardMessage.FALLBACK,
+    Route.VOICE_NOT_UNDERSTOOD: StandardMessage.VOICE_NOT_UNDERSTOOD,
 }
+
+# Branches toujours répondues par écrit, même à une note vocale (ADR-025)
+TEXT_ONLY_ROUTES = frozenset({Route.FALLBACK, Route.VOICE_NOT_UNDERSTOOD, Route.UNSUPPORTED})
 
 
 async def direct_reply(state: AgentState, deps: AgentDeps) -> AgentState:
@@ -72,46 +79,57 @@ async def direct_reply(state: AgentState, deps: AgentDeps) -> AgentState:
         return {"route": route, "final_answer": None, "reply_kind": None}
 
     kind = ROUTE_MESSAGES.get(route, StandardMessage.FALLBACK)
-    return {"route": route, "final_answer": render(kind, language, contacts), "reply_kind": kind}
+    reply: AgentState = {
+        "route": route,
+        "final_answer": render(kind, language, contacts),
+        "reply_kind": kind,
+    }
+    if state.get("input_mode") == "voice":
+        # Texte lu, sans les numéros, qui partent par écrit (ADR-025)
+        reply["voice_text"] = render(kind, language or "fr")
+    return reply
 
 
 async def send(state: AgentState, deps: AgentDeps) -> AgentState:
-    """Envoie l'accueil (premier contact) puis la réponse, et journalise chaque envoi."""
-    wamid = state["wamid"]
+    """Envoie l'accueil (premier contact) puis la réponse, en note vocale si le
+    message reçu en était une (ADR-025)."""
+    route = state.get("route")
     language = state.get("language")
-    outgoing: list[tuple[str, str]] = []
-    if state.get("is_new_user") and state.get("route") != Route.STOP:
-        outgoing.append((StandardMessage.WELCOME.value, render(StandardMessage.WELCOME, language)))
+    voice = _voice_reply(state, deps)
+    outgoing: list[Outgoing] = []
+    if state.get("is_new_user") and route != Route.STOP:
+        # L'accueil reste écrit : environ 600 caractères, trop long à écouter
+        outgoing.append(
+            Outgoing(StandardMessage.WELCOME.value, render(StandardMessage.WELCOME, language))
+        )
     final_answer = state.get("final_answer")
     if final_answer:
-        outgoing.append((str(state.get("reply_kind") or "generated"), final_answer))
-
-    sent: list[str] = []
-    sent_texts: list[tuple[str, str]] = []
-    for kind, body in outgoing:
-        try:
-            sent_id = await deps.sender.send_text(
-                state["to_number"], body, on_retry=retry_logger(wamid)
-            )
-        except Exception as exc:
-            detail: dict[str, object] = {"kind": kind, "error_type": type(exc).__name__}
-            if isinstance(exc, ExternalServiceError):
-                detail.update(
-                    status_code=exc.status_code,
-                    error_code=exc.error_code,
-                    transient=exc.transient,
-                )
+        kind = str(state.get("reply_kind") or "generated")
+        standard = kind != "generated"
+        spoken = state.get("voice_text") or final_answer
+        if voice and kind == "generated" and len(final_answer) > deps.voice_max_answer_chars:
             event_logger.emit(
-                "whatsapp_failed", level=LogLevel.ERROR, message_id=wamid, detail=detail
+                "voice_skipped",
+                message_id=state["wamid"],
+                detail={"reason": "too_long", "chars": len(final_answer)},
             )
-            return {"sent": sent, "sent_texts": sent_texts, "send_error": type(exc).__name__}
-        event_logger.emit(
-            "whatsapp_sent",
-            message_id=wamid,
-            detail={"kind": kind, "sent_message_id": sent_id, "chars": len(body)},
-        )
-        if kind == StandardMessage.FALLBACK.value:
-            event_logger.emit("fallback_sent", message_id=wamid)
-        sent.append(kind)
-        sent_texts.append((kind, body))
-    return {"sent": sent, "sent_texts": sent_texts, "send_error": None}
+            voice = False
+        if voice and route in (Route.EMERGENCY, Route.DISTRESS):
+            # Les numéros vérifiés partent d'abord par écrit, puis le message est lu
+            outgoing.append(Outgoing(kind, final_answer))
+            outgoing.append(Outgoing(kind, spoken, VOICE, standard))
+        elif voice:
+            outgoing.append(Outgoing(kind, spoken, VOICE, standard))
+        else:
+            outgoing.append(Outgoing(kind, final_answer))
+    delivery = await deliver(state, deps, outgoing)
+    return delivery.as_state()
+
+
+def _voice_reply(state: AgentState, deps: AgentDeps) -> bool:
+    """Réponse lue : note vocale reçue, synthèse disponible, branche qui s'y prête."""
+    return (
+        state.get("input_mode") == "voice"
+        and deps.synthesizer is not None
+        and state.get("route") not in TEXT_ONLY_ROUTES
+    )

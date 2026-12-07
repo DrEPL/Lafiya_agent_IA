@@ -109,6 +109,35 @@ class RecordingSender:
         self.bodies.append(body)
         return f"wamid.EVAL{len(self.bodies)}"
 
+    # Notes vocales (ADR-025) : hors du périmètre de l'évaluation, jamais appelées
+    async def mark_read_typing(
+        self, message_id: str, *, on_retry: RetryCallback | None = None
+    ) -> None:
+        return None
+
+    async def download_media(
+        self, media_id: str, max_bytes: int, *, on_retry: RetryCallback | None = None
+    ) -> tuple[bytes, str]:
+        raise NotImplementedError
+
+    async def upload_media(
+        self, data: bytes, mime_type: str, filename: str, *, on_retry: RetryCallback | None = None
+    ) -> str:
+        raise NotImplementedError
+
+    async def send_audio(
+        self,
+        to_number: str,
+        media_id: str,
+        *,
+        voice: bool = True,
+        on_retry: RetryCallback | None = None,
+    ) -> str | None:
+        raise NotImplementedError
+
+    async def delete_media(self, media_id: str) -> None:
+        return None
+
 
 class EvalStore:
     """MongoDB remplacé : aucun contact d'urgence, aucun archivage, aucune suppression."""
@@ -118,6 +147,11 @@ class EvalStore:
 
     async def archive_user_history(self, user_hash: str) -> int:
         return 0
+
+    async def save_user_profile(
+        self, user_hash: str, gender: str | None, chosen_language: str | None
+    ) -> list[str]:
+        return []
 
     async def delete_user_data(self, user_hash: str) -> dict[str, int]:
         return {}

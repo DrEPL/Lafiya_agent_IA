@@ -13,24 +13,44 @@ Règles communes à tout outil :
   branches de sécurité (urgence, détresse, médicament, hors périmètre) n'en
   appellent aucun.
 
+Outils des notes vocales (ADR-025), proposés seulement quand le message reçu
+est une note vocale ; une conversation écrite garde le seul outil de recherche :
+- send_voice_note et send_message : le texte passe le garde-fou dans
+  l'outil, avant tout envoi ; un seul envoi par message ; l'accueil part
+  d'abord au premier contact. Après un envoi, le graphe se termine.
+- save_user_profile : enregistre seulement ce que la personne a dit
+  explicitement (langue de réponse, genre) ; seuls les noms des champs sont
+  journalisés.
+
 Un futur outil métier (centres de santé...) devra d'abord être concilié avec
 la règle 5 du prompt de génération (aucun numéro, adresse ni nom
 d'établissement) et la règle phone_number du garde-fou.
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Protocol, cast
+from typing import Any, Literal, Protocol, cast
 
 from pydantic import BaseModel, Field
 
-from app.agent.prompts import format_extracts
-from app.agent.state import AgentDeps, Embedder, Searcher
+from app.agent.delivery import TEXT, VOICE, Outgoing, deliver
+from app.agent.guardrail import check_answer
+from app.agent.messages import StandardMessage, render
+from app.agent.prompts import NO_ANSWER_MARKER, format_extracts
+from app.agent.state import AgentDeps, AgentStore, Embedder, Route, Searcher
+from app.core.logging import event_logger
+from app.models.schemas import LogLevel
 from app.services.llm import MAX_QUERY_CHARS
 from app.services.qdrant import RetrievedChunk
 from app.services.retry import RetryCallback
 
 SEARCH_TOOL_NAME = "search_corpus"
+SEND_VOICE_TOOL_NAME = "send_voice_note"
+SEND_TEXT_TOOL_NAME = "send_message"
+PROFILE_TOOL_NAME = "save_user_profile"
+# Outils proposés seulement pour une note vocale (ADR-025)
+VOICE_TOOL_NAMES = frozenset({SEND_VOICE_TOOL_NAME, SEND_TEXT_TOOL_NAME, PROFILE_TOOL_NAME})
+MAX_SENT_CHARS = 1500
 # Texte renvoyé au modèle quand la recherche n'apporte aucun extrait nouveau
 NO_NEW_EXTRACT = "Aucun nouvel extrait pertinent. Réponds avec les extraits déjà fournis."
 
@@ -42,6 +62,7 @@ class ToolContext:
     wamid: str
     known_chunk_ids: frozenset[str] = frozenset()
     on_retry: RetryCallback | None = None
+    state: Mapping[str, Any] = field(default_factory=dict)  # état du graphe, en lecture
 
 
 @dataclass(frozen=True)
@@ -52,11 +73,15 @@ class ToolOutcome:
         content: Texte renvoyé au modèle (résultat de l'outil).
         chunks: Extraits validés à ajouter à la trace de la réponse (§6.6).
         detail: Métadonnées journalisables, sans texte de l'utilisateur.
+        status: "ok", ou motif du refus (journalisé).
+        updates: Champs de l'état du graphe modifiés par l'outil (envoi, profil).
     """
 
     content: str
     chunks: list[RetrievedChunk] = field(default_factory=list)
     detail: dict[str, object] = field(default_factory=dict)
+    status: str = "ok"
+    updates: dict[str, Any] = field(default_factory=dict)
 
 
 class AgentTool(Protocol):
@@ -129,8 +154,167 @@ class SearchCorpusTool:
         return ToolOutcome(content, new, detail)
 
 
+class SendArgs(BaseModel):
+    text: str = Field(
+        min_length=1,
+        max_length=MAX_SENT_CHARS,
+        description="Réponse complète à envoyer à la personne, rédigée selon les règles",
+    )
+
+
+class SendTool:
+    """Envoi de la réponse par le modèle, après le garde-fou (ADR-025)."""
+
+    args_model: type[BaseModel] = SendArgs
+
+    def __init__(self, deps: AgentDeps, name: str, channel: str, description: str) -> None:
+        self._deps = deps
+        self.name = name
+        self.channel = channel
+        self.description = description
+
+    async def run(self, args: BaseModel, context: ToolContext) -> ToolOutcome:
+        text = cast(SendArgs, args).text.strip()
+        state = context.state
+        wamid = context.wamid
+        if state.get("delivered"):
+            return ToolOutcome(
+                "Une réponse a déjà été envoyée pour ce message. N'envoie rien d'autre.",
+                status="already_sent",
+            )
+        if NO_ANSWER_MARKER in text:
+            event_logger.emit(
+                "no_relevant_source",
+                message_id=wamid,
+                detail={"reason": "model_no_answer", "via": self.name},
+            )
+            return ToolOutcome("", status="no_answer", updates={"route": Route.NO_SOURCE})
+        check = check_answer(text)
+        if not check.passed:
+            event_logger.emit(
+                "guardrail_failed",
+                level=LogLevel.WARNING,
+                message_id=wamid,
+                detail={"reasons": check.reasons, "via": self.name},
+            )
+            return ToolOutcome(
+                "Réponse refusée par le contrôle.",
+                status="guardrail_failed",
+                updates={"route": Route.FALLBACK, "guardrail_passed": False},
+            )
+        max_chars = self._deps.voice_max_answer_chars
+        if self.channel == VOICE and len(text) > max_chars:
+            return ToolOutcome(
+                f"Réponse trop longue pour une note vocale ({len(text)} caractères, "
+                f"{max_chars} au plus) : raccourcis-la à 2 ou 3 phrases et rappelle l'outil.",
+                status="too_long",
+                detail={"chars": len(text), "max_chars": max_chars},
+            )
+        event_logger.emit("guardrail_passed", message_id=wamid, detail={"via": self.name})
+
+        outgoing: list[Outgoing] = []
+        if state.get("is_new_user"):
+            welcome = render(StandardMessage.WELCOME, state.get("language"))
+            outgoing.append(Outgoing(StandardMessage.WELCOME.value, welcome))
+        outgoing.append(Outgoing("generated", text, self.channel))
+        delivery = await deliver(state, self._deps, outgoing)
+        updates: dict[str, Any] = {
+            "route": Route.ANSWER,
+            "guardrail_passed": True,
+            "draft_answer": text,
+            "final_answer": text,
+            "reply_kind": "generated",
+            "delivered": True,
+            **delivery.as_state(),
+        }
+        if delivery.send_error:
+            return ToolOutcome("L'envoi a échoué.", status="send_failed", updates=updates)
+        return ToolOutcome(
+            "Réponse envoyée.", detail={"chars": len(text), "sent": delivery.sent}, updates=updates
+        )
+
+
+class SaveUserProfileArgs(BaseModel):
+    gender: Literal["female", "male"] | None = Field(
+        default=None,
+        description="Seulement si la personne a dit explicitement être une femme ou un homme",
+    )
+    preferred_language: Literal["fr", "en", "wo"] | None = Field(
+        default=None,
+        description="Seulement si la personne a dit explicitement dans quelle langue être répondue",
+    )
+
+
+class SaveUserProfileTool:
+    """Enregistre les choix exprimés par la personne (ADR-025)."""
+
+    name: str = PROFILE_TOOL_NAME
+    description: str = (
+        "Enregistre la langue de réponse ou le genre que la personne vient d'indiquer "
+        "explicitement. Ne jamais déduire le genre de la voix, du prénom ou du style."
+    )
+    args_model: type[BaseModel] = SaveUserProfileArgs
+
+    def __init__(self, store: AgentStore) -> None:
+        self._store = store
+
+    async def run(self, args: BaseModel, context: ToolContext) -> ToolOutcome:
+        values = cast(SaveUserProfileArgs, args)
+        if values.gender is None and values.preferred_language is None:
+            return ToolOutcome("Aucune information à enregistrer.", status="empty")
+        fields = await self._store.save_user_profile(
+            str(context.state.get("user_hash") or ""), values.gender, values.preferred_language
+        )
+        updates: dict[str, Any] = {}
+        content = "Profil enregistré."
+        if values.gender is not None:
+            updates["gender"] = values.gender
+        language = values.preferred_language
+        if language is not None:
+            updates.update(
+                chosen_language=language,
+                reply_voice_language=language,
+                language="en" if language == "en" else "fr",
+            )
+            content += (
+                " Rédige ta réponse en anglais."
+                if language == "en"
+                else " Rédige ta réponse en français"
+                + (" : elle sera traduite en wolof avant d'être lue." if language == "wo" else ".")
+            )
+        return ToolOutcome(content, detail={"fields": fields}, updates=updates)
+
+
 def build_tools(deps: AgentDeps) -> Sequence[AgentTool]:
-    """Outils mis à la disposition du modèle ; aucun si les appels sont désactivés."""
+    """Outils mis à la disposition du modèle ; aucun si les appels sont désactivés.
+
+    Les outils des notes vocales n'existent que si la transcription est
+    configurée ; le nœud generate ne les propose que pour une note vocale.
+    """
     if deps.max_tool_iterations <= 0:
         return []
-    return [SearchCorpusTool(deps.embedder, deps.search, deps.top_k, deps.score_threshold)]
+    tools: list[AgentTool] = [
+        SearchCorpusTool(deps.embedder, deps.search, deps.top_k, deps.score_threshold)
+    ]
+    if deps.transcriber is not None:
+        if deps.synthesizer is not None:
+            tools.append(
+                SendTool(
+                    deps,
+                    SEND_VOICE_TOOL_NAME,
+                    VOICE,
+                    "Envoie la réponse en note vocale. Réponse courte et orale, contrôlée "
+                    "avant l'envoi ; un seul envoi par message.",
+                )
+            )
+        tools.append(
+            SendTool(
+                deps,
+                SEND_TEXT_TOOL_NAME,
+                TEXT,
+                "Envoie la réponse par écrit, si la personne le demande. Réponse contrôlée "
+                "avant l'envoi ; un seul envoi par message.",
+            )
+        )
+        tools.append(SaveUserProfileTool(deps.store))
+    return tools

@@ -26,11 +26,11 @@ from taskiq.kicker import AsyncKicker
 
 from app.core.config import Settings, get_settings
 from app.core.logging import event_logger
-from app.core.redis import claim_message, release_message, store_payload
+from app.core.redis import claim_message, release_message, store_payload, take_voice_media
 from app.core.security import hash_phone_number, verify_whatsapp_signature
 from app.models.schemas import LogLevel, utcnow
 from app.services.whatsapp import IncomingMessage, ParsedWebhook, parse_webhook
-from app.tasks.broker import PROCESS_MESSAGE_TASK, broker
+from app.tasks.broker import DELETE_VOICE_MEDIA_TASK, PROCESS_MESSAGE_TASK, broker
 
 router = APIRouter(tags=["Webhook WhatsApp"])
 
@@ -39,6 +39,10 @@ POST_ENDPOINT = "POST /webhook"
 
 # (wamid, user_hash, message_type) -> mise en file
 Enqueuer = Callable[[str, str, str], Awaitable[None]]
+# media_id -> mise en file de sa suppression chez Meta (ADR-025)
+MediaDeleter = Callable[[str], Awaitable[None]]
+# Statuts après lesquels le média d'une note vocale envoyée n'est plus utile
+MEDIA_RELEASE_STATUSES = frozenset({"delivered", "read", "played", "failed"})
 
 
 def get_redis(request: Request) -> aioredis.Redis:
@@ -57,6 +61,18 @@ async def _enqueue_process_message(wamid: str, user_hash: str, message_type: str
 def get_enqueuer() -> Enqueuer:
     """Fonction de mise en file Taskiq (remplaçable dans les tests)."""
     return _enqueue_process_message
+
+
+async def _enqueue_media_deletion(media_id: str) -> None:
+    kicker: AsyncKicker[Any, None] = AsyncKicker(
+        task_name=DELETE_VOICE_MEDIA_TASK, broker=broker, labels={}
+    )
+    await kicker.kiq(media_id=media_id)
+
+
+def get_media_deleter() -> MediaDeleter:
+    """Mise en file de la suppression d'un média (remplaçable dans les tests)."""
+    return _enqueue_media_deletion
 
 
 SettingsDep = Annotated[Settings, Depends(get_settings)]
@@ -110,6 +126,7 @@ async def receive_webhook(
     settings: SettingsDep,
     redis: Annotated[aioredis.Redis, Depends(get_redis)],
     enqueue: Annotated[Enqueuer, Depends(get_enqueuer)],
+    delete_media: Annotated[MediaDeleter, Depends(get_media_deleter)],
 ) -> dict[str, str]:
     """Reçoit les événements WhatsApp et met les messages en file.
 
@@ -163,6 +180,7 @@ async def receive_webhook(
         # Corrélation de la requête HTTP avec le premier message (§9.5)
         request.state.message_id = parsed.messages[0].wamid
     _log_statuses_and_reactions(parsed)
+    await _release_voice_media(parsed, redis, delete_media)
 
     # W4 et W5 : déduplication puis mise en file, message par message
     all_queued = True
@@ -189,6 +207,39 @@ def _log_reception(
     event_logger.emit(
         "signature_verified", message_id=wamid, endpoint=POST_ENDPOINT, timestamp=verified_at
     )
+
+
+async def _release_voice_media(
+    parsed: ParsedWebhook, redis: aioredis.Redis, delete_media: MediaDeleter
+) -> None:
+    """Fait supprimer chez Meta le média d'une note vocale remise (ADR-025).
+
+    Un échec est journalisé sans faire échouer le webhook : Meta supprime de
+    lui-même le média au bout de 30 jours.
+    """
+    for update in parsed.statuses:
+        if not update.wamid or update.status not in MEDIA_RELEASE_STATUSES:
+            continue
+        try:
+            media_id = await take_voice_media(redis, update.wamid)
+            if media_id is not None:
+                await delete_media(media_id)
+        except Exception as exc:
+            event_logger.emit(
+                "voice_media_release_failed",
+                level=LogLevel.WARNING,
+                message_id=update.wamid,
+                endpoint=POST_ENDPOINT,
+                detail={"error_type": type(exc).__name__},
+            )
+            continue
+        if media_id is not None:
+            event_logger.emit(
+                "voice_media_release_queued",
+                message_id=update.wamid,
+                endpoint=POST_ENDPOINT,
+                detail={"status": update.status},
+            )
 
 
 def _log_statuses_and_reactions(parsed: ParsedWebhook) -> None:
@@ -260,6 +311,9 @@ async def _queue_message(
         "text": message.text,
         "reply_id": message.reply_id,
         "timestamp": message.timestamp.isoformat() if message.timestamp else None,
+        # Note vocale (ADR-025) : seulement l'identifiant du média, jamais l'audio
+        "media_id": message.media_id,
+        "media_mime": message.media_mime,
     }
     try:
         await store_payload(redis, wamid, content, settings.PAYLOAD_TTL_SECONDS)

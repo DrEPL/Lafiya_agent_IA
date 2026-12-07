@@ -11,6 +11,9 @@ Conformité CDC :
   Ce contenu n'est jamais écrit dans MongoDB ni dans les logs.
 - Un verrou par utilisateur pseudonyme séquence ses messages dans le worker
   (§5.6).
+- Note vocale envoyée (ADR-025) : voice_media:{wamid envoyé} garde
+  l'identifiant du média déposé chez Meta, supprimé à la réception du statut
+  « delivered », « read » ou « failed ».
 """
 
 import json
@@ -24,6 +27,9 @@ from redis.exceptions import LockError
 DEDUP_PREFIX = "dedup:"
 PAYLOAD_PREFIX = "payload:"
 USER_LOCK_PREFIX = "lock:user:"
+VOICE_MEDIA_PREFIX = "voice_media:"
+# Meta supprime de lui-même un média déposé au bout de 30 jours
+VOICE_MEDIA_TTL_SECONDS = 30 * 24 * 3600
 
 # Verrou par utilisateur (§5.6) : il expire seul si le worker s'arrête en
 # cours de traitement ; au-delà de l'attente, le message est traité sans verrou.
@@ -113,3 +119,22 @@ async def release_user_lock(lock: Lock) -> None:
         await lock.release()
     except LockError:
         pass
+
+
+def voice_media_key(sent_wamid: str) -> str:
+    return f"{VOICE_MEDIA_PREFIX}{sent_wamid}"
+
+
+async def remember_voice_media(redis: aioredis.Redis, sent_wamid: str, media_id: str) -> None:
+    """Note le média d'une note vocale envoyée, à supprimer une fois remise."""
+    await redis.set(voice_media_key(sent_wamid), media_id, ex=VOICE_MEDIA_TTL_SECONDS)
+
+
+async def take_voice_media(redis: aioredis.Redis, sent_wamid: str) -> str | None:
+    """Retire et renvoie le média d'une note vocale envoyée, s'il est connu."""
+    key = voice_media_key(sent_wamid)
+    media_id = await redis.get(key)
+    if media_id is None:
+        return None
+    await redis.delete(key)
+    return media_id.decode() if isinstance(media_id, bytes) else str(media_id)

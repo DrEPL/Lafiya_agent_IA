@@ -10,7 +10,7 @@ from typing import Any
 import httpx
 import pytest
 
-from app.api.webhook import get_enqueuer, get_redis
+from app.api.webhook import get_enqueuer, get_media_deleter, get_redis
 from app.core.config import Settings, get_settings
 from app.core.logging import event_logger
 from app.main import app
@@ -121,6 +121,21 @@ def fake_queue() -> FakeQueue:
     return FakeQueue()
 
 
+class FakeMediaDeleter:
+    """Remplace la mise en file de la suppression d'un média (ADR-025)."""
+
+    def __init__(self) -> None:
+        self.media_ids: list[str] = []
+
+    async def __call__(self, media_id: str) -> None:
+        self.media_ids.append(media_id)
+
+
+@pytest.fixture
+def media_deleter() -> FakeMediaDeleter:
+    return FakeMediaDeleter()
+
+
 @pytest.fixture(autouse=True)
 def clear_events() -> None:
     event_logger.clear()
@@ -128,12 +143,16 @@ def clear_events() -> None:
 
 @pytest.fixture
 async def client(
-    settings: Settings, fake_redis: FakeRedis, fake_queue: FakeQueue
+    settings: Settings,
+    fake_redis: FakeRedis,
+    fake_queue: FakeQueue,
+    media_deleter: FakeMediaDeleter,
 ) -> AsyncIterator[httpx.AsyncClient]:
     """Client HTTP sur l'application, sans lifespan ni service externe."""
     app.dependency_overrides[get_settings] = lambda: settings
     app.dependency_overrides[get_redis] = lambda: fake_redis
     app.dependency_overrides[get_enqueuer] = lambda: fake_queue
+    app.dependency_overrides[get_media_deleter] = lambda: media_deleter
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
         yield http

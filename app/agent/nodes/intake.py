@@ -1,7 +1,8 @@
 """Nœud d'entrée : type de message et commandes (CDC §2.1, §2.2, §2.3 K2).
 
-- Type autre que texte, bouton ou réponse interactive : message standard
-  « format non pris en charge », événement unsupported_type.
+- Type autre que texte, bouton, réponse interactive ou note vocale transcrite
+  (ADR-025) : message standard « format non pris en charge », événement
+  unsupported_type.
 - Commandes AIDE, MENU, HELP et STOP (ARRÊT) : réponse directe, sans triage.
 """
 
@@ -28,7 +29,9 @@ async def intake(state: AgentState) -> AgentState:
     message_type = state["message_type"]
     text = (state.get("text") or "").strip()
 
-    if message_type not in TEXT_TYPES or not text:
+    # Une note vocale transcrite (ADR-025) est traitée comme un message écrit
+    readable = message_type in TEXT_TYPES or state.get("input_mode") == "voice"
+    if not readable or not text:
         event_logger.emit(
             "unsupported_type",
             message_id=wamid,

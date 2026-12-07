@@ -108,6 +108,11 @@ class UserProfile(Document):
     # n'a été trié (CDC §8.2). Un message en wolof reçoit une réponse en
     # français tant que le wolof n'est pas validé (ADR-020).
     preferred_language: str | None = None
+    # Choix exprimés par l'utilisateur, enregistrés par l'outil save_user_profile
+    # (ADR-025), jamais déduits : la langue choisie n'est plus écrasée par la
+    # détection ; le genre sert seulement à accorder les réponses
+    chosen_language: str | None = None
+    gender: str | None = None
     consent_at: datetime | None = None
     opted_out: bool = False
     created_at: datetime = Field(default_factory=utcnow)
@@ -158,6 +163,7 @@ class AnswerTrace(Document):
     language: str  # langue de la réponse envoyée
     detected_language: str | None = None  # langue détectée par le triage (ADR-020)
     reply_kind: str | None = None  # "generated" ou nom du message standard (ADR-020)
+    input_mode: str | None = None  # "text" ou "voice" (ADR-025)
     intent: str | None = None
     safety_flags: list[str] = Field(default_factory=list)
     chunk_ids: list[str] = Field(default_factory=list)
@@ -208,6 +214,10 @@ class ConversationTurn(Document):
     message_type: str | None = None  # message reçu : type WhatsApp
     reply_kind: str | None = None  # message envoyé : "generated" ou message standard
     language: str | None = None
+    # Note vocale en wolof (ADR-025) : traduction française du texte, relue par
+    # l'agent comme contexte et par le référent pour contrôle
+    text_fr: str | None = None
+    channel: str | None = None  # "text" ou "voice" (ADR-025)
     created_at: datetime = Field(default_factory=utcnow)
     state: TurnState = TurnState.ACTIVE
     archived_at: datetime | None = None

@@ -74,6 +74,42 @@ class Settings(BaseSettings):
     WHATSAPP_API_BASE_URL: str = "https://graph.facebook.com"
     WHATSAPP_API_VERSION: str = "v27.0"  # dernière version Graph au 2026-11-24
 
+    # Messages vocaux (ADR-025). Sans clé ElevenLabs, ou VOICE_ENABLED=false,
+    # une note vocale reçoit le message « format non pris en charge »
+    VOICE_ENABLED: bool = True
+    ELEVENLABS_API_KEY: str = Field(default="")
+    ELEVENLABS_STT_MODEL: str = "scribe_v3"
+    # Seul eleven_v4 prononce le wolof (liste des modèles vérifiée le 2026-12-03)
+    ELEVENLABS_TTS_MODEL: str = "eleven_v4"
+    # Voix prédéfinie (George) : les voix de la bibliothèque, dont les voix
+    # africaines, demandent une offre payante
+    ELEVENLABS_VOICE_ID: str = "JBFqnCBsd6RMkjVDRZzb"
+    # Voix choisies par le responsable du projet le 2026-12-03, toutes deux de
+    # la bibliothèque (offre payante) : Ropako (féminine, accent africain)
+    # pour une femme, Bakumba (masculine, accent africain) pour le wolof, femmes
+    # et hommes. Refusées sur l'offre gratuite : voix par défaut. Vide : voix
+    # par défaut
+    ELEVENLABS_VOICE_ID_FEMALE: str = "4SFJvuIUvxaPLgk8FoK3"
+    ELEVENLABS_VOICE_ID_WOLOF: str = "cEjGxRhK5rId1bacJPJr"
+    # OGG/Opus mono, seul format affiché comme note vocale par WhatsApp ;
+    # 32 kbit/s : environ 160 Ko pour 40 s, sous la limite de 512 Ko
+    ELEVENLABS_TTS_FORMAT: str = "opus_48000_32"
+    ELEVENLABS_TIMEOUT_SECONDS: int = 60
+    # Gemini : traduction du wolof seulement. Sans clé, une note en wolof
+    # reçoit le message « message vocal non compris »
+    GEMINI_API_KEY: str = Field(default="")
+    # gemini-2.5-flash est fermé aux nouveaux utilisateurs (HTTP 404) ; modèle
+    # recommandé par Google le 2026-12-03, seul disponible lors de l'essai
+    GEMINI_MODEL: str = "gemini-3.5-flash-lite"
+    GEMINI_TIMEOUT_SECONDS: int = 30
+    # Budget de raisonnement ; -1 : non transmis. Les modèles Gemini 3 refusent
+    # ce paramètre (HTTP 400) ; 0 accélère une traduction sur Gemini 2.5
+    GEMINI_THINKING_BUDGET: int = Field(default=-1, ge=-1)
+    # Taille maximale d'une note vocale reçue (environ 8 minutes en Opus)
+    VOICE_MAX_INPUT_BYTES: int = Field(default=2_000_000, ge=10_000)
+    # Longueur maximale d'une réponse lue (environ 30 à 40 secondes)
+    VOICE_MAX_ANSWER_CHARS: int = Field(default=600, ge=100, le=1200)
+
     # Pseudonymisation & Sécurité (§10.4)
     USER_HASH_SECRET: str
 
@@ -111,6 +147,11 @@ class Settings(BaseSettings):
     LOG_BUFFER_SIZE: int = 50
     LOG_FLUSH_INTERVAL: int = 5
     LOG_RETENTION_DAYS: int = 30
+
+    @property
+    def voice_available(self) -> bool:
+        """Transcription et synthèse vocale possibles (ADR-025)."""
+        return self.VOICE_ENABLED and bool(self.ELEVENLABS_API_KEY)
 
     @property
     def rag_search_languages(self) -> list[str]:

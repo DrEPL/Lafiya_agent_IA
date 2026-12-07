@@ -7,7 +7,9 @@ service (§2.7). Seul le repli technique en français reprend le texte
 Langues (ADR-020) : réponse en anglais à un message en anglais, en français
 dans tous les autres cas, wolof compris, tant qu'aucun texte en wolof n'a été
 traduit et validé localement (§2.4). Si la langue est inconnue (aucun texte
-trié), le message est bilingue français et anglais (§2.7).
+trié), le message est bilingue français et anglais (§2.7). Exception (ADR-025) :
+à une note vocale en wolof, le message est lu en wolof, traduit par Gemini,
+sans validation préalable.
 
 Les coordonnées d'urgence ne sont jamais rédigées ici ni par le modèle : elles
 viennent de la collection emergency_contacts (§3.3).
@@ -33,6 +35,7 @@ class StandardMessage(StrEnum):
     NEUTRAL = "neutral"
     FALLBACK = "fallback"
     STOP_CONFIRMED = "stop_confirmed"
+    VOICE_NOT_UNDERSTOOD = "voice_not_understood"
 
 
 MESSAGES: dict[StandardMessage, dict[str, str]] = {
@@ -40,9 +43,10 @@ MESSAGES: dict[StandardMessage, dict[str, str]] = {
         "fr": (
             "Bonjour, je suis Lafiya, un assistant automatisé d'information sur le diabète "
             "et l'hypertension artérielle. Je ne pose pas de diagnostic et je ne remplace pas "
-            "un professionnel de santé. Pour vous répondre, vos questions sont transmises à "
-            "un service d'intelligence artificielle. Lafiya conserve vos échanges sous un "
-            "pseudonyme, sans votre numéro, pour suivre la conversation. En poursuivant, vous "
+            "un professionnel de santé. Pour vous répondre, vos questions, écrites ou vocales, "
+            "sont transmises à des services d'intelligence artificielle. Lafiya conserve vos "
+            "échanges sous un pseudonyme, sans votre numéro, pour suivre la conversation ; "
+            "les messages vocaux ne sont pas gardés, seul leur texte l'est. En poursuivant, vous "
             "acceptez ce traitement. Envoyez STOP à tout moment pour arrêter : votre profil "
             "sera supprimé et vos échanges archivés, ils ne serviront plus à vous répondre. "
             "Envoyez AIDE pour revoir ce que je peux faire. En cas d'urgence, contactez sans "
@@ -51,9 +55,10 @@ MESSAGES: dict[StandardMessage, dict[str, str]] = {
         "en": (
             "Hello, I am Lafiya, an automated information assistant about diabetes and high "
             "blood pressure. I do not diagnose and I do not replace a health professional. To "
-            "answer you, your questions are sent to an artificial intelligence service; "
-            "Lafiya keeps your conversation under a pseudonym, without your number, to follow "
-            "the discussion. By continuing, you accept this processing. Send STOP at any time "
+            "answer you, your written or voice questions are sent to artificial intelligence "
+            "services; Lafiya keeps your conversation under a pseudonym, without your number, "
+            "to follow the discussion, and keeps only the text of voice messages, not the "
+            "audio. By continuing, you accept this processing. Send STOP at any time "
             "to stop: your profile will be deleted and your conversation archived, and it will "
             "no longer be used to answer you. Send HELP to see what I can do. In an emergency, "
             "contact an emergency service immediately."
@@ -97,13 +102,12 @@ MESSAGES: dict[StandardMessage, dict[str, str]] = {
     },
     StandardMessage.UNSUPPORTED_TYPE: {
         "fr": (
-            "Je ne lis que les messages écrits pour le moment : les images, messages vocaux, "
-            "documents et localisations ne sont pas encore pris en charge. Écrivez votre "
-            "question en quelques mots."
+            "Je ne lis pas encore les images, documents et localisations. Écrivez votre "
+            "question en quelques mots ou envoyez une note vocale."
         ),
         "en": (
-            "For now I can only read written messages: images, voice messages, documents and "
-            "locations are not supported yet. Please write your question in a few words."
+            "I cannot read images, documents or locations yet. Please write your question in "
+            "a few words or send a voice note."
         ),
     },
     StandardMessage.NO_SOURCE: {
@@ -148,6 +152,16 @@ MESSAGES: dict[StandardMessage, dict[str, str]] = {
         "en": (
             "I only answer questions about diabetes and high blood pressure. Please write "
             "your question in a few words."
+        ),
+    },
+    StandardMessage.VOICE_NOT_UNDERSTOOD: {
+        "fr": (
+            "Je n'ai pas pu écouter votre message vocal. Réessayez dans un endroit calme, ou "
+            "écrivez votre question en quelques mots."
+        ),
+        "en": (
+            "I could not listen to your voice message. Please try again somewhere quiet, or "
+            "write your question in a few words."
         ),
     },
     StandardMessage.FALLBACK: {

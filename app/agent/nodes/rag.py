@@ -14,6 +14,8 @@ CDC §2.3 K4 à K6, §6.3 à §6.5 ; reformulation et outils : ADR-022.
   il doit répondre. S'il indique que les extraits ne répondent pas : même
   message standard.
 - tools : exécute l'appel d'outil et ajoute les extraits trouvés à la trace.
+  Note vocale (ADR-025) : le modèle dispose aussi des outils d'envoi et de
+  profil ; un envoi réussi termine le graphe.
 - guardrail : contrôle de la réponse ; échec : message de repli (§3.4).
 Toute erreur d'un service externe, après ses retries, mène au repli (§5.5),
 sauf l'échec d'une reformulation (aucune source) ou d'un outil (le modèle
@@ -30,6 +32,7 @@ from collections.abc import Sequence
 from langchain_core.messages import AIMessage, ToolMessage
 from pydantic import ValidationError
 
+from app.agent.delivery import voice_reply_language
 from app.agent.guardrail import check_answer
 from app.agent.nodes.common import (
     add_timing,
@@ -39,9 +42,19 @@ from app.agent.nodes.common import (
     retry_logger,
     step_key,
 )
-from app.agent.prompts import LANGUAGE_NAMES, NO_ANSWER_MARKER
+from app.agent.prompts import LANGUAGE_NAMES, NO_ANSWER_MARKER, VoicePrompt
 from app.agent.state import AgentDeps, AgentState, Route
-from app.agent.tools import SEARCH_TOOL_NAME, AgentTool, ToolContext, ToolOutcome, tool_spec
+from app.agent.tools import (
+    PROFILE_TOOL_NAME,
+    SEARCH_TOOL_NAME,
+    SEND_TEXT_TOOL_NAME,
+    SEND_VOICE_TOOL_NAME,
+    VOICE_TOOL_NAMES,
+    AgentTool,
+    ToolContext,
+    ToolOutcome,
+    tool_spec,
+)
 from app.core.logging import event_logger
 from app.models.schemas import LogLevel
 from app.services.llm import answer_messages
@@ -64,6 +77,12 @@ def reformulation_language(
         return first
     others = [lang for lang in corpus_languages if lang in LANGUAGE_NAMES and lang != first]
     return others[0] if others else first
+
+
+def available_tools(state: AgentState, tools: Sequence[AgentTool]) -> list[AgentTool]:
+    """Outils proposés : ceux des notes vocales seulement pour une note vocale (ADR-025)."""
+    voice = state.get("input_mode") == "voice"
+    return [tool for tool in tools if voice or tool.name not in VOICE_TOOL_NAMES]
 
 
 def search_text(state: AgentState, reformulated: str | None = None) -> str:
@@ -182,8 +201,18 @@ async def generate(state: AgentState, deps: AgentDeps, tools: Sequence[AgentTool
     started = time.perf_counter()
     usage = list(state.get("llm_usage", []))
     language = state.get("language") or "fr"
-    specs = [tool_spec(tool) for tool in tools]
-    search_tool = SEARCH_TOOL_NAME if any(t.name == SEARCH_TOOL_NAME for t in tools) else None
+    offered = available_tools(state, tools)
+    specs = [tool_spec(tool) for tool in offered]
+    names = {tool.name for tool in offered}
+    search_tool = SEARCH_TOOL_NAME if SEARCH_TOOL_NAME in names else None
+    voice: VoicePrompt | None = None
+    if state.get("input_mode") == "voice":
+        voice = VoicePrompt(
+            spoken_language=voice_reply_language(state),
+            voice_tool=SEND_VOICE_TOOL_NAME if SEND_VOICE_TOOL_NAME in names else None,
+            text_tool=SEND_TEXT_TOOL_NAME if SEND_TEXT_TOOL_NAME in names else None,
+            profile_tool=PROFILE_TOOL_NAME if PROFILE_TOOL_NAME in names else None,
+        )
     messages = list(state.get("messages") or [])
     if not messages:
         messages = answer_messages(
@@ -192,6 +221,8 @@ async def generate(state: AgentState, deps: AgentDeps, tools: Sequence[AgentTool
             language,
             search_tool,
             state.get("history") or [],
+            voice,
+            state.get("gender"),
         )
     tools_allowed = bool(specs) and iteration < deps.max_tool_iterations
     try:
@@ -239,9 +270,10 @@ async def run_tools(state: AgentState, deps: AgentDeps, tools: Sequence[AgentToo
     messages = list(state.get("messages") or [])
     last = messages[-1] if messages else None
     calls = last.tool_calls if isinstance(last, AIMessage) else []
-    registry = {tool.name: tool for tool in tools}
+    registry = {tool.name: tool for tool in available_tools(state, tools)}
     chunks = list(state.get("chunks", []))
     results: list[ToolMessage] = []
+    updates: dict = {}
 
     for index, call in enumerate(calls):
         call_started = time.perf_counter()
@@ -256,10 +288,12 @@ async def run_tools(state: AgentState, deps: AgentDeps, tools: Sequence[AgentToo
                 wamid=wamid,
                 known_chunk_ids=frozenset(chunk.chunk_id for chunk in chunks),
                 on_retry=retry_logger(wamid),
+                state=state,
             )
             status, content, outcome = await _execute(tool, call.get("args") or {}, context)
         if outcome is not None:
             chunks.extend(outcome.chunks)
+            updates.update(outcome.updates)
         results.append(
             ToolMessage(
                 content,
@@ -286,6 +320,7 @@ async def run_tools(state: AgentState, deps: AgentDeps, tools: Sequence[AgentToo
         "chunks": chunks,
         "tool_iterations": iteration,
         "timings": add_timing(state.get("timings"), step, started),
+        **updates,
     }
 
 
@@ -307,7 +342,7 @@ async def _execute(
     except Exception as exc:
         log_step_failure(context.wamid, f"tool:{tool.name}", exc)
         return "failed", "L'outil a échoué. Réponds avec les extraits déjà fournis.", None
-    return "ok", outcome.content, outcome
+    return outcome.status, outcome.content, outcome
 
 
 async def guardrail(state: AgentState) -> AgentState:

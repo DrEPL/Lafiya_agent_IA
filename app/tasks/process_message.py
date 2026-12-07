@@ -18,6 +18,11 @@ Déroulé :
   « done », suppression du contenu déposé dans Redis.
 - Erreur imprévue : erreur complète journalisée (type, message, pile) et
   message de repli à l'utilisateur plutôt que le silence (§5.5).
+- Note vocale (ADR-025) : seul l'identifiant du média est relu dans Redis ;
+  l'historique garde la transcription (et sa traduction française pour le
+  wolof), jamais l'audio. Les médias des notes vocales envoyées sont notés
+  dans Redis, pour être supprimés chez Meta une fois remis (tâche
+  delete_voice_media).
 """
 
 import time
@@ -37,10 +42,11 @@ from app.core.redis import (
     load_payload,
     mark_message_done,
     release_user_lock,
+    remember_voice_media,
 )
 from app.models.schemas import LogLevel, MessageState, utcnow
 from app.services.store import HistoryTurn, TraceRecord, TurnRecord
-from app.tasks.broker import PROCESS_MESSAGE_TASK, broker
+from app.tasks.broker import DELETE_VOICE_MEDIA_TASK, PROCESS_MESSAGE_TASK, broker
 from app.tasks.worker import WorkerContext
 
 MAX_STACKTRACE_CHARS = 4000
@@ -61,6 +67,21 @@ async def process_message_task(
         message_type: Type WhatsApp du message (text, interactive, image...).
     """
     await handle_message(wamid, user_hash, message_type, context.state.worker)
+
+
+@broker.task(task_name=DELETE_VOICE_MEDIA_TASK)
+async def delete_voice_media_task(media_id: str, context: Context = TaskiqDepends()) -> None:
+    """Supprime chez Meta le média d'une note vocale remise (ADR-025)."""
+    try:
+        await context.state.worker.sender.delete_media(media_id)
+    except Exception as exc:  # Meta le supprime de lui-même au bout de 30 jours
+        event_logger.emit(
+            "voice_media_delete_failed",
+            level=LogLevel.WARNING,
+            detail={"error_type": type(exc).__name__},
+        )
+        return
+    event_logger.emit("voice_media_deleted")
 
 
 async def handle_message(wamid: str, user_hash: str, message_type: str, ctx: WorkerContext) -> None:
@@ -107,7 +128,8 @@ async def handle_message(wamid: str, user_hash: str, message_type: str, ctx: Wor
     result: AgentState = {}
     profile_language: str | None = None
     try:
-        profile_language, is_new_user = await ctx.store.get_or_create_profile(user_hash)
+        profile = await ctx.store.get_or_create_profile(user_hash)
+        profile_language, is_new_user = profile.language, profile.is_new
         history = [] if is_new_user else await _load_history(wamid, user_hash, ctx)
         initial: AgentState = {
             "wamid": wamid,
@@ -117,6 +139,11 @@ async def handle_message(wamid: str, user_hash: str, message_type: str, ctx: Wor
             "to_number": payload["from_number"],
             "is_new_user": is_new_user,
             "profile_language": profile_language,
+            "chosen_language": profile.chosen_language,
+            "gender": profile.gender,
+            "media_id": payload.get("media_id"),
+            "media_mime": payload.get("media_mime"),
+            "input_mode": "text",
             "history": history,
             "language": response_language(profile_language),
             "flags": [],
@@ -185,24 +212,30 @@ async def _save_conversation(
     """
     if result.get("route") == Route.STOP:
         return
+    voice = result.get("input_mode") == "voice"
     turns = [
         TurnRecord(
             wamid=wamid,
             role="user",
-            text=text or "",
+            # Note vocale : transcription d'origine, et traduction française du wolof
+            text=(result.get("transcript") or "") if voice else (text or ""),
             message_type=message_type,
             language=result.get("detected_language"),
+            text_fr=result.get("translation_fr") if voice else None,
+            channel="voice" if voice else "text",
         )
     ]
     turns += [
         TurnRecord(
             wamid=wamid,
             role="assistant",
-            text=body,
-            reply_kind=kind,
-            language=result.get("language"),
+            text=sent.text,
+            reply_kind=sent.kind,
+            language=sent.language or result.get("language"),
+            text_fr=sent.text_fr,
+            channel=sent.channel,
         )
-        for kind, body in result.get("sent_texts", [])
+        for sent in result.get("sent_texts", [])
     ]
     try:
         await ctx.store.save_turns(user_hash, turns)
@@ -230,6 +263,7 @@ async def _complete(
             language=result.get("language") or "fr,en",
             detected_language=result.get("detected_language"),
             reply_kind=result.get("reply_kind"),
+            input_mode=result.get("input_mode"),
             intent=result.get("intent"),
             safety_flags=result.get("flags", []),
             chunk_ids=[chunk.chunk_id for chunk in chunks],
@@ -251,6 +285,8 @@ async def _complete(
         error = f"whatsapp:{send_error}" if send_error else None
         await ctx.store.finish_message(wamid, state, error)
         await ctx.store.touch_profile(user_hash, result.get("detected_language"))
+    for sent_id, media_id in result.get("uploaded_media", []):
+        await remember_voice_media(ctx.redis, sent_id, media_id)
     await mark_message_done(ctx.redis, wamid)
     await delete_payload(ctx.redis, wamid)
 

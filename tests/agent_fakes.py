@@ -1,4 +1,4 @@
-"""Faux services de l'agent et du worker : LLM, embedding, Qdrant, envoi, MongoDB."""
+"""Faux services de l'agent et du worker : LLM, embedding, Qdrant, envoi, MongoDB, voix."""
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -17,11 +17,19 @@ from app.services.qdrant import RetrievedChunk
 from app.services.retry import ExternalServiceError, RetryCallback
 from app.services.store import (
     CONTEXT_EXCLUDED_KINDS,
+    PROFILE_GENDERS,
+    PROFILE_LANGUAGES,
     ContactInfo,
     HistoryTurn,
+    ProfileInfo,
     TraceRecord,
     TurnRecord,
 )
+from app.services.translation import TranslationUsage, WolofUnderstanding
+from app.services.voice import Speech, Transcription
+from app.services.whatsapp import MediaTooLargeError
+
+AUDIO = b"OggS-fake-opus"
 
 ANSWER = (
     "Le diabète peut provoquer une soif intense, des urines fréquentes et une fatigue. "
@@ -180,8 +188,18 @@ class FakeSearch:
 
 class FakeSender:
     def __init__(self) -> None:
-        self.sent: list[tuple[str, str]] = []
-        self.fail_from: int | None = None  # index du premier envoi en échec
+        self.sent: list[tuple[str, str]] = []  # messages texte
+        self.fail_from: int | None = None  # index du premier envoi texte en échec
+        # Notes vocales (ADR-025)
+        self.voice_sent: list[tuple[str, str]] = []  # (numéro, identifiant du média)
+        self.uploads: list[tuple[bytes, str]] = []
+        self.deleted_media: list[str] = []
+        self.typing: list[str] = []
+        self.downloads: list[str] = []
+        self.media_content = AUDIO
+        self.media_size_error: int | None = None
+        self.fail_download = False
+        self.fail_send_audio = False
 
     async def send_text(
         self, to_number: str, body: str, *, on_retry: RetryCallback | None = None
@@ -190,6 +208,128 @@ class FakeSender:
             raise ExternalServiceError("whatsapp", "HTTP 401", transient=False, status_code=401)
         self.sent.append((to_number, body))
         return f"wamid.OUT{len(self.sent)}"
+
+    async def mark_read_typing(
+        self, message_id: str, *, on_retry: RetryCallback | None = None
+    ) -> None:
+        self.typing.append(message_id)
+
+    async def download_media(
+        self, media_id: str, max_bytes: int, *, on_retry: RetryCallback | None = None
+    ) -> tuple[bytes, str]:
+        self.downloads.append(media_id)
+        if self.media_size_error is not None:
+            raise MediaTooLargeError(self.media_size_error)
+        if self.fail_download:
+            raise ExternalServiceError("whatsapp", "HTTP 404", transient=False, status_code=404)
+        return self.media_content, "audio/ogg"
+
+    async def upload_media(
+        self, data: bytes, mime_type: str, filename: str, *, on_retry: RetryCallback | None = None
+    ) -> str:
+        self.uploads.append((data, mime_type))
+        return f"media-{len(self.uploads)}"
+
+    async def send_audio(
+        self,
+        to_number: str,
+        media_id: str,
+        *,
+        voice: bool = True,
+        on_retry: RetryCallback | None = None,
+    ) -> str | None:
+        if self.fail_send_audio:
+            raise ExternalServiceError("whatsapp", "HTTP 400", transient=False, status_code=400)
+        assert voice
+        self.voice_sent.append((to_number, media_id))
+        return f"wamid.VOICE{len(self.voice_sent)}"
+
+    async def delete_media(self, media_id: str) -> None:
+        self.deleted_media.append(media_id)
+
+
+class FakeTranscriber:
+    model = "fake-scribe"
+
+    def __init__(self) -> None:
+        self.result: Transcription | Exception = transcription()
+        self.calls: list[tuple[bytes, str, str | None]] = []
+
+    async def transcribe(
+        self, audio: bytes, mime_type: str, language_hint: str | None = None
+    ) -> Transcription:
+        self.calls.append((audio, mime_type, language_hint))
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
+
+
+class FakeSynthesizer:
+    model = "fake-tts"
+    voice_id = "voice-1"
+    mime_type = "audio/ogg"
+    filename = "lafiya.ogg"
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str]] = []
+        self.genders: list[str | None] = []
+        self.error: Exception | None = None
+
+    async def synthesize(self, text: str, language: str, gender: str | None = None) -> Speech:
+        self.calls.append((text, language))
+        self.genders.append(gender)
+        if self.error is not None:
+            raise self.error
+        return Speech(AUDIO, self.voice_id)
+
+
+class FakeTranslator:
+    model = "fake-gemini"
+
+    def __init__(self) -> None:
+        self.understanding: WolofUnderstanding | Exception = WolofUnderstanding(
+            langue_detectee="wo",
+            transcription_originale="Ndax sukkar dafay wàll?",
+            traduction_fr="Le diabète est-il contagieux ?",
+            confiance=0.9,
+        )
+        self.wolof_error: Exception | None = None
+        self.wolof_override: str | None = None
+        self.to_french_calls: list[str] = []
+        self.detected_codes: list[str | None] = []
+        self.to_wolof_calls: list[tuple[str, bool]] = []
+
+    async def to_french(
+        self, transcript: str, detected_code: str | None = None
+    ) -> tuple[WolofUnderstanding, TranslationUsage]:
+        self.to_french_calls.append(transcript)
+        self.detected_codes.append(detected_code)
+        if isinstance(self.understanding, Exception):
+            raise self.understanding
+        return self.understanding, TranslationUsage("to_french", self.model, 50, 30)
+
+    async def to_wolof(
+        self, text_fr: str, *, cache: bool = False
+    ) -> tuple[str, TranslationUsage | None]:
+        self.to_wolof_calls.append((text_fr, cache))
+        if self.wolof_error is not None:
+            raise self.wolof_error
+        text = self.wolof_override or f"[wo] {text_fr}"
+        return text, TranslationUsage("to_wolof", self.model, 40, 40)
+
+
+def transcription(text: str = "Quels sont les signes du diabète ?", language: str | None = "fr"):
+    return Transcription(
+        text=text,
+        language=language,
+        detected_code={"fr": "fra", "en": "eng", "wo": "wol"}.get(language or "", "pul"),
+        probability=0.97,
+        duration_seconds=4.2,
+    )
+
+
+def send_call(text: str, name: str = "send_voice_note", call_id: str = "toolu_send") -> dict:
+    return {"name": name, "args": {"text": text}, "id": call_id, "type": "tool_call"}
 
 
 @dataclass
@@ -240,13 +380,32 @@ class FakeStore:
         if wamid in self.messages:
             self.messages[wamid].update(state=state, error=error)
 
-    async def get_or_create_profile(self, user_hash: str) -> tuple[str | None, bool]:
+    async def get_or_create_profile(self, user_hash: str) -> ProfileInfo:
         if self.fail_profile:
             raise ConnectionError("MongoDB indisponible")
         if user_hash in self.profiles:
-            return self.profiles[user_hash]["language"], False
+            profile = self.profiles[user_hash]
+            return ProfileInfo(
+                language=profile.get("language"),
+                is_new=False,
+                chosen_language=profile.get("chosen_language"),
+                gender=profile.get("gender"),
+            )
         self.profiles[user_hash] = {"language": None}
-        return None, True
+        return ProfileInfo(language=None, is_new=True)
+
+    async def save_user_profile(
+        self, user_hash: str, gender: str | None, chosen_language: str | None
+    ) -> list[str]:
+        profile = self.profiles.setdefault(user_hash, {"language": None})
+        fields = []
+        if gender in PROFILE_GENDERS:
+            profile["gender"] = gender
+            fields.append("gender")
+        if chosen_language in PROFILE_LANGUAGES:
+            profile["chosen_language"] = chosen_language
+            fields.append("chosen_language")
+        return sorted(fields)
 
     async def touch_profile(self, user_hash: str, language: str | None) -> None:
         if user_hash in self.profiles and language in ("fr", "en", "wo"):
@@ -263,7 +422,7 @@ class FakeStore:
         if max_exchanges <= 0:
             return []
         kept = [
-            HistoryTurn(role=turn.record.role, text=turn.record.text)
+            HistoryTurn(role=turn.record.role, text=turn.record.text_fr or turn.record.text)
             for turn in self.turns
             if turn.user_hash == user_hash
             and not turn.archived
@@ -313,23 +472,37 @@ class Fakes:
     """Ensemble des faux services et graphe compilé avec eux."""
 
     def __init__(
-        self, threshold: float = 0.6, max_reformulations: int = 2, max_tool_iterations: int = 2
+        self,
+        threshold: float = 0.6,
+        max_reformulations: int = 2,
+        max_tool_iterations: int = 2,
+        voice: bool = False,
+        translator: bool = True,
+        voice_max_answer_chars: int = 600,
     ) -> None:
         self.llm = FakeLlm()
         self.embedder = FakeEmbedder()
         self.search = FakeSearch()
         self.sender = FakeSender()
         self.store = FakeStore()
-        self.agent: Agent = build_agent(
-            AgentDeps(
-                llm=self.llm,
-                embedder=self.embedder,
-                search=self.search,
-                sender=self.sender,
-                store=self.store,
-                top_k=4,
-                score_threshold=threshold,
-                max_reformulations=max_reformulations,
-                max_tool_iterations=max_tool_iterations,
-            )
+        # Notes vocales (ADR-025) : sans voice, comme sans clé ElevenLabs
+        self.transcriber = FakeTranscriber()
+        self.synthesizer = FakeSynthesizer()
+        self.translator = FakeTranslator()
+        self.deps = AgentDeps(
+            llm=self.llm,
+            embedder=self.embedder,
+            search=self.search,
+            sender=self.sender,
+            store=self.store,
+            top_k=4,
+            score_threshold=threshold,
+            max_reformulations=max_reformulations,
+            max_tool_iterations=max_tool_iterations,
+            transcriber=self.transcriber if voice else None,
+            synthesizer=self.synthesizer if voice else None,
+            translator=self.translator if voice and translator else None,
+            voice_max_input_bytes=1_000_000,
+            voice_max_answer_chars=voice_max_answer_chars,
         )
+        self.agent: Agent = build_agent(self.deps)

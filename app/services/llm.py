@@ -29,6 +29,7 @@ from pydantic import BaseModel, Field, SecretStr
 
 from app.agent.prompts import (
     TRIAGE_SYSTEM_PROMPT,
+    VoicePrompt,
     answer_system_prompt,
     answer_user_prompt,
     reformulate_system_prompt,
@@ -98,16 +99,20 @@ def answer_messages(
     language: str,
     search_tool: str | None,
     history: Sequence[HistoryTurn] = (),
+    voice: VoicePrompt | None = None,
+    gender: str | None = None,
 ) -> list[BaseMessage]:
     """Messages initiaux de la génération : prompt système, extraits et historique.
 
     Args:
         search_tool: Nom de l'outil de recherche disponible, None sans outil.
         history: Derniers échanges, pour comprendre une relance (jamais une source).
+        voice: Réponse à une note vocale (ADR-025), None pour un message écrit.
+        gender: Genre indiqué par la personne, pour l'accord des réponses.
     """
     extracts = [(c.document_title, c.text) for c in chunks]
     return [
-        SystemMessage(answer_system_prompt(language, search_tool)),
+        SystemMessage(answer_system_prompt(language, search_tool, voice, gender)),
         HumanMessage(answer_user_prompt(question, extracts, history_pairs(history))),
     ]
 

@@ -30,6 +30,7 @@ broker = RedisStreamBroker(url=_settings.REDIS_URL, queue_name=_settings.TASKIQ_
 # Nom de la tâche de traitement, défini ici pour que le webhook la mette en
 # file sans importer app.tasks.process_message, qui charge l'agent
 PROCESS_MESSAGE_TASK = "process_message"
+DELETE_VOICE_MEDIA_TASK = "delete_voice_media"  # ADR-025
 
 
 @broker.on_event(TaskiqEvents.WORKER_STARTUP)

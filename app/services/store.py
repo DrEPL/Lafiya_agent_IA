@@ -56,6 +56,16 @@ class ContactInfo:
 
 
 @dataclass(frozen=True)
+class ProfileInfo:
+    """Profil pseudonyme relu au début du traitement d'un message."""
+
+    language: str | None  # dernière langue détectée
+    is_new: bool
+    chosen_language: str | None = None  # choix exprimé (ADR-025)
+    gender: str | None = None  # choix exprimé, pour l'accord des réponses (ADR-025)
+
+
+@dataclass(frozen=True)
 class TraceRecord:
     """Contenu d'une trace de réponse (answer_traces), sans texte de l'utilisateur."""
 
@@ -63,6 +73,7 @@ class TraceRecord:
     language: str
     detected_language: str | None = None
     reply_kind: str | None = None
+    input_mode: str | None = None
     intent: str | None = None
     safety_flags: list[str] = field(default_factory=list)
     chunk_ids: list[str] = field(default_factory=list)
@@ -94,6 +105,12 @@ class TurnRecord:
     message_type: str | None = None
     reply_kind: str | None = None
     language: str | None = None
+    text_fr: str | None = None  # traduction française d'un texte en wolof (ADR-025)
+    channel: str | None = None  # "text" ou "voice"
+
+
+# Valeurs acceptées par save_user_profile (ADR-025)
+PROFILE_GENDERS = frozenset({"female", "male"})
 
 
 class MongoStore:
@@ -136,20 +153,43 @@ class MongoStore:
             update["replied_at"] = utcnow()
         await InboundMessage.find_one(InboundMessage.wamid == wamid).update({"$set": update})
 
-    async def get_or_create_profile(self, user_hash: str) -> tuple[str | None, bool]:
+    async def get_or_create_profile(self, user_hash: str) -> ProfileInfo:
         """Crée le profil au premier contact.
 
         Returns:
-            La langue enregistrée et True si le profil vient d'être créé.
+            La langue détectée, les choix exprimés et is_new=True si le profil
+            vient d'être créé.
         """
         profile = await UserProfile.find_one(UserProfile.user_hash == user_hash)
         if profile is not None:
-            return profile.preferred_language, False
+            return ProfileInfo(
+                language=profile.preferred_language,
+                is_new=False,
+                chosen_language=profile.chosen_language,
+                gender=profile.gender,
+            )
         try:
             await UserProfile(user_hash=user_hash, consent_at=utcnow()).insert()
         except DuplicateKeyError:
-            return None, False
-        return None, True
+            return ProfileInfo(language=None, is_new=False)
+        return ProfileInfo(language=None, is_new=True)
+
+    async def save_user_profile(
+        self, user_hash: str, gender: str | None, chosen_language: str | None
+    ) -> list[str]:
+        """Enregistre les choix exprimés par l'utilisateur (outil save_user_profile).
+
+        Returns:
+            Noms des champs enregistrés (jamais leurs valeurs, pour les logs).
+        """
+        update: dict[str, object] = {}
+        if gender in PROFILE_GENDERS:
+            update["gender"] = gender
+        if chosen_language in PROFILE_LANGUAGES:
+            update["chosen_language"] = chosen_language
+        if update:
+            await UserProfile.find_one(UserProfile.user_hash == user_hash).update({"$set": update})
+        return sorted(update)
 
     async def touch_profile(self, user_hash: str, language: str | None) -> None:
         """Met à jour la dernière activité et la langue détectée."""
@@ -189,8 +229,9 @@ class MongoStore:
             .limit(max_exchanges * 2 + len(CONTEXT_EXCLUDED_KINDS))
             .to_list()
         )
+        # Un tour en wolof est relu dans sa traduction française (ADR-025)
         kept = [
-            HistoryTurn(role=turn.role.value, text=turn.text)
+            HistoryTurn(role=turn.role.value, text=turn.text_fr or turn.text)
             for turn in reversed(turns)
             if turn.text and turn.reply_kind not in CONTEXT_EXCLUDED_KINDS
         ]
@@ -210,6 +251,8 @@ class MongoStore:
                     message_type=turn.message_type,
                     reply_kind=turn.reply_kind,
                     language=turn.language,
+                    text_fr=redact_identifiers(turn.text_fr) if turn.text_fr else None,
+                    channel=turn.channel,
                 )
                 for turn in turns
             ]

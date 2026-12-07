@@ -118,10 +118,17 @@ async def triage(state: AgentState, deps: AgentDeps) -> AgentState:
             "follow_up": bool(question),
         },
     )
+    # Note vocale (ADR-025) : la langue de réponse vient de la transcription ou
+    # du choix de l'utilisateur ; une note en wolof arrive traduite en français
+    if state.get("input_mode") == "voice":
+        language = state.get("language")
+        detected = state.get("voice_language") or detected
+    else:
+        language = response_language(detected) if detected else state.get("language")
     return {
         "question": question or None,
         "detected_language": detected,
-        "language": response_language(detected) if detected else state.get("language"),
+        "language": language,
         "intent": result.intent if result else None,
         "risk_level": result.risk_level if result else None,
         "in_scope": result.in_scope if result else None,

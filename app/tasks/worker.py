@@ -1,7 +1,8 @@
 """Clients du worker, créés une fois au démarrage et réutilisés (CDC §4.5, §12).
 
 Le contexte regroupe Redis, MongoDB (via Beanie), le client HTTP partagé
-(Voyage, API Graph de Meta), Qdrant, le LLM et le graphe compilé.
+(Voyage, API Graph de Meta), Qdrant, le LLM, les services des notes vocales
+(ElevenLabs, Gemini pour le wolof, ADR-025) et le graphe compilé.
 """
 
 from dataclasses import dataclass
@@ -19,7 +20,9 @@ from app.models.schemas import MessageState
 from app.services.embeddings import QueryEmbedder
 from app.services.llm import LlmService
 from app.services.qdrant import CorpusSearch, create_qdrant_client
-from app.services.store import HistoryTurn, MongoStore, TraceRecord, TurnRecord
+from app.services.store import HistoryTurn, MongoStore, ProfileInfo, TraceRecord, TurnRecord
+from app.services.translation import WolofTranslator
+from app.services.voice import SpeechSynthesizer, SpeechTranscriber, create_elevenlabs_client
 from app.services.whatsapp import WhatsAppSender
 
 HTTP_TIMEOUT_SECONDS = 15.0
@@ -34,7 +37,7 @@ class WorkerStore(AgentStore, Protocol):
         self, wamid: str, state: MessageState, error: str | None = None
     ) -> None: ...
 
-    async def get_or_create_profile(self, user_hash: str) -> tuple[str | None, bool]: ...
+    async def get_or_create_profile(self, user_hash: str) -> ProfileInfo: ...
 
     async def touch_profile(self, user_hash: str, language: str | None) -> None: ...
 
@@ -64,6 +67,7 @@ def create_worker_context(settings: Settings, redis: aioredis.Redis) -> WorkerCo
     qdrant = create_qdrant_client(settings)
     store = MongoStore()
     sender = WhatsAppSender(settings, http)
+    transcriber, synthesizer, translator = _voice_services(settings)
     deps = AgentDeps(
         llm=LlmService(settings),
         embedder=QueryEmbedder(settings, http),
@@ -74,6 +78,11 @@ def create_worker_context(settings: Settings, redis: aioredis.Redis) -> WorkerCo
         score_threshold=settings.RAG_SCORE_THRESHOLD,
         max_reformulations=settings.RAG_MAX_REFORMULATIONS,
         max_tool_iterations=settings.AGENT_MAX_TOOL_ITERATIONS,
+        transcriber=transcriber,
+        synthesizer=synthesizer,
+        translator=translator,
+        voice_max_input_bytes=settings.VOICE_MAX_INPUT_BYTES,
+        voice_max_answer_chars=settings.VOICE_MAX_ANSWER_CHARS,
     )
     return WorkerContext(
         settings=settings,
@@ -84,6 +93,26 @@ def create_worker_context(settings: Settings, redis: aioredis.Redis) -> WorkerCo
         http=http,
         qdrant=qdrant,
     )
+
+
+def _voice_services(
+    settings: Settings,
+) -> tuple[SpeechTranscriber | None, SpeechSynthesizer | None, WolofTranslator | None]:
+    """Services des notes vocales (ADR-025) ; aucun sans clé ElevenLabs."""
+    if not settings.voice_available:
+        return None, None, None
+    client = create_elevenlabs_client(settings)
+    transcriber = SpeechTranscriber(client, settings.ELEVENLABS_STT_MODEL)
+    synthesizer = SpeechSynthesizer(
+        client,
+        settings.ELEVENLABS_TTS_MODEL,
+        settings.ELEVENLABS_VOICE_ID,
+        settings.ELEVENLABS_TTS_FORMAT,
+        female_voice_id=settings.ELEVENLABS_VOICE_ID_FEMALE,
+        wolof_voice_id=settings.ELEVENLABS_VOICE_ID_WOLOF,
+    )
+    translator = WolofTranslator(settings) if settings.GEMINI_API_KEY else None
+    return transcriber, synthesizer, translator
 
 
 async def close_worker_context(context: WorkerContext) -> None:
