@@ -1,4 +1,4 @@
-"""Fixtures communes : configuration de test, faux Redis, payloads Meta signés."""
+"""Fixtures communes : configuration de test, faux Redis, payloads Meta signés, validation."""
 
 import hashlib
 import hmac
@@ -10,10 +10,13 @@ from typing import Any
 import httpx
 import pytest
 
+from app.api import review_deps
 from app.api.webhook import get_enqueuer, get_media_deleter, get_redis
 from app.core.config import Settings, get_settings
 from app.core.logging import event_logger
 from app.main import app
+from app.review_main import app as review_app
+from tests.review_fakes import FakeDirectory, FakeReviewQdrant, FakeReviewStore
 
 APP_SECRET = "test-app-secret"
 VERIFY_TOKEN = "test-verify-token"
@@ -169,6 +172,41 @@ async def client(
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
         yield http
     app.dependency_overrides.clear()
+
+
+@pytest.fixture
+def directory() -> FakeDirectory:
+    return FakeDirectory()
+
+
+@pytest.fixture
+def review_store() -> FakeReviewStore:
+    return FakeReviewStore()
+
+
+@pytest.fixture
+def review_qdrant() -> FakeReviewQdrant:
+    return FakeReviewQdrant()
+
+
+@pytest.fixture
+async def review_client(
+    settings: Settings,
+    fake_redis: FakeRedis,
+    directory: FakeDirectory,
+    review_store: FakeReviewStore,
+    review_qdrant: FakeReviewQdrant,
+) -> AsyncIterator[httpx.AsyncClient]:
+    """Client HTTP sur l'application de validation (ADR-027), sans lifespan."""
+    review_app.dependency_overrides[get_settings] = lambda: settings
+    review_app.dependency_overrides[review_deps.get_redis] = lambda: fake_redis
+    review_app.dependency_overrides[review_deps.get_directory] = lambda: directory
+    review_app.dependency_overrides[review_deps.get_store] = lambda: review_store
+    review_app.dependency_overrides[review_deps.get_qdrant] = lambda: review_qdrant
+    transport = httpx.ASGITransport(app=review_app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
+        yield http
+    review_app.dependency_overrides.clear()
 
 
 def sign(body: bytes, secret: str = APP_SECRET) -> str:

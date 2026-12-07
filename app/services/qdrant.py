@@ -11,11 +11,15 @@ Conformité CDC (§6.3, §7.4) :
   score même quand il est insuffisant (calibrage, §13).
 - set_document_status recopie le statut de validation décidé dans MongoDB sur
   les points d'un document, sans réingestion (ADR-027).
+- fetch_document_chunks lit tous les extraits d'un document, quel que soit
+  leur statut, pour la relecture par un validateur (ADR-027).
 """
 
 from dataclasses import dataclass
+from functools import partial
 
 from qdrant_client import AsyncQdrantClient
+from qdrant_client.conversions.common_types import PointId
 from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
 from qdrant_client.http.models import (
     FieldCondition,
@@ -23,6 +27,7 @@ from qdrant_client.http.models import (
     FilterSelector,
     MatchAny,
     MatchValue,
+    Record,
 )
 
 from app.core.config import Settings
@@ -82,6 +87,13 @@ def _service_error(exc: UnexpectedResponse | ResponseHandlingException) -> Exter
     return ExternalServiceError(SERVICE, type(exc).__name__, transient=True)  # réseau, délais
 
 
+SCROLL_PAGE_SIZE = 256
+
+
+def _document_filter(document_id: str) -> Filter:
+    return Filter(must=[FieldCondition(key="document_id", match=MatchValue(value=document_id))])
+
+
 async def set_document_status(
     client: AsyncQdrantClient,
     collection: str,
@@ -100,9 +112,7 @@ async def set_document_status(
             requête refusée.
     """
 
-    selector = FilterSelector(
-        filter=Filter(must=[FieldCondition(key="document_id", match=MatchValue(value=document_id))])
-    )
+    selector = FilterSelector(filter=_document_filter(document_id))
 
     async def _set_once() -> None:
         try:
@@ -116,6 +126,68 @@ async def set_document_status(
             raise _service_error(exc) from exc
 
     await call_with_retries(_set_once, on_retry=on_retry)
+
+
+@dataclass(frozen=True)
+class DocumentChunk:
+    """Extrait d'un document, pour la relecture par un validateur (ADR-027)."""
+
+    chunk_index: int
+    text: str
+    token_count: int | None = None
+
+
+async def _scroll_page(
+    client: AsyncQdrantClient, collection: str, document_id: str, offset: PointId | None
+) -> tuple[list[Record], PointId | None]:
+    try:
+        return await client.scroll(
+            collection_name=collection,
+            scroll_filter=_document_filter(document_id),
+            limit=SCROLL_PAGE_SIZE,
+            offset=offset,
+            with_payload=["chunk_index", "text", "token_count"],
+            with_vectors=False,
+        )
+    except (UnexpectedResponse, ResponseHandlingException) as exc:
+        raise _service_error(exc) from exc
+
+
+async def fetch_document_chunks(
+    client: AsyncQdrantClient,
+    collection: str,
+    document_id: str,
+    *,
+    on_retry: RetryCallback | None = None,
+) -> list[DocumentChunk]:
+    """Tous les extraits d'un document, quel que soit leur statut, par chunk_index.
+
+    Un document compte au plus quelques centaines d'extraits : ils sont lus en
+    entier puis triés, chunk_index n'ayant pas d'index de tri dans Qdrant.
+
+    Raises:
+        ExternalServiceError: Qdrant indisponible après les retries, ou
+            requête refusée.
+    """
+    chunks: list[DocumentChunk] = []
+    offset: PointId | None = None
+    while True:
+        points, offset = await call_with_retries(
+            partial(_scroll_page, client, collection, document_id, offset), on_retry=on_retry
+        )
+        for point in points:
+            payload = point.payload or {}
+            token_count = payload.get("token_count")
+            chunks.append(
+                DocumentChunk(
+                    chunk_index=int(payload.get("chunk_index", 0)),
+                    text=str(payload.get("text", "")),
+                    token_count=int(token_count) if token_count is not None else None,
+                )
+            )
+        if offset is None:
+            break
+    return sorted(chunks, key=lambda chunk: chunk.chunk_index)
 
 
 class CorpusSearch:

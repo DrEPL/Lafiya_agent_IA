@@ -1,76 +1,20 @@
 """Connexion des validateurs du corpus (ADR-027), sans MongoDB ni Redis."""
 
-from collections.abc import AsyncIterator
-
 import httpx
 import pytest
-from beanie import PydanticObjectId
 
-from app.api.review_deps import (
-    CSRF_COOKIE,
-    CSRF_HEADER,
-    SESSION_COOKIE,
-    get_directory,
-    get_redis,
-)
+from app.api.review_deps import CSRF_COOKIE, CSRF_HEADER, SESSION_COOKIE
 from app.core.config import Settings, get_settings
 from app.core.logging import event_logger
 from app.main import app as webhook_app
-from app.models.schemas import Reviewer, ReviewerRole
+from app.models.schemas import ReviewerRole
 from app.review_main import app as review_app
 from app.services import review_auth
 from app.services.review_auth import generate_key, hash_key
 from tests.conftest import FakeRedis
+from tests.review_fakes import FakeDirectory
 
 KEY = generate_key()
-
-
-class FakeDirectory:
-    """Comptes en mémoire, construits sans initialiser Beanie."""
-
-    def __init__(self) -> None:
-        self.reviewers: dict[str, Reviewer] = {}
-        self.logins: list[str] = []
-
-    def add(self, key: str, role: ReviewerRole = ReviewerRole.MEDICAL_REFERENT) -> Reviewer:
-        reviewer = Reviewer.model_construct(
-            id=PydanticObjectId(),
-            display_name="Référent test",
-            role=role,
-            key_hash=hash_key(key),
-            active=True,
-            last_login_at=None,
-        )
-        self.reviewers[str(reviewer.id)] = reviewer
-        return reviewer
-
-    async def by_key_hash(self, key_hash: str) -> Reviewer | None:
-        return next((r for r in self.reviewers.values() if r.key_hash == key_hash), None)
-
-    async def by_id(self, reviewer_id: str) -> Reviewer | None:
-        return self.reviewers.get(reviewer_id)
-
-    async def record_login(self, reviewer: Reviewer) -> None:
-        self.logins.append(str(reviewer.id))
-
-
-@pytest.fixture
-def directory() -> FakeDirectory:
-    return FakeDirectory()
-
-
-@pytest.fixture
-async def review_client(
-    settings: Settings, fake_redis: FakeRedis, directory: FakeDirectory
-) -> AsyncIterator[httpx.AsyncClient]:
-    """Client HTTP sur l'application de validation, sans lifespan."""
-    review_app.dependency_overrides[get_settings] = lambda: settings
-    review_app.dependency_overrides[get_redis] = lambda: fake_redis
-    review_app.dependency_overrides[get_directory] = lambda: directory
-    transport = httpx.ASGITransport(app=review_app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
-        yield http
-    review_app.dependency_overrides.clear()
 
 
 async def login(client: httpx.AsyncClient, key: str = KEY) -> httpx.Response:

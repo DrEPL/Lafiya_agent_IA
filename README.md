@@ -40,7 +40,7 @@ Assistant WhatsApp d'information et d'orientation sur le **diabète** et l'**hyp
   ```powershell
   .venv\Scripts\python.exe -m uvicorn app.review_main:app --port 8001
   ```
-- Tests (unitaires, et intégration contre le Redis local, ignorée s'il est arrêté) :
+- Tests (unitaires, et intégration contre le Redis et le Qdrant locaux, ignorée s'ils sont arrêtés ; Qdrant dans une collection temporaire) :
   ```powershell
   .venv\Scripts\python.exe -m pytest
   ```
@@ -53,7 +53,7 @@ Assistant WhatsApp d'information et d'orientation sur le **diabète** et l'**hyp
 - Timeline d'un message dans MongoDB : `logs.find({"message_id": "<wamid>"})`. Les événements sont écrits par lots (buffer, CDC §9.4).
 
 ## Validation du corpus (ADR-027, en cours)
-- Application FastAPI distincte (`app.review_main:app`), sans broker ni webhook : MongoDB (`source_documents`, `document_reviews`, `reviewers`, `logs`) et Redis. Le front Next.js l'atteindra par une réécriture de `/api/review`.
+- Application FastAPI distincte (`app.review_main:app`), sans broker ni webhook : MongoDB (`source_documents`, `document_reviews`, `reviewers`, `logs`), Redis et Qdrant. Le front Next.js l'atteindra par une réécriture de `/api/review`.
 - Comptes des validateurs, réservés au responsable du projet. La clé d'accès s'affiche une seule fois ; seul son SHA-256 est stocké :
   ```powershell
   .venv\Scripts\python.exe -m scripts.reviewers add --name "Nom affiché" --role medical_referent
@@ -63,7 +63,12 @@ Assistant WhatsApp d'information et d'orientation sur le **diabète** et l'**hyp
   - `POST /api/review/auth/login` avec la clé ouvre une session dans Redis pendant 8 h ; le cookie de session est `HttpOnly`, `SameSite=Strict`, et `Secure` hors développement ;
   - toute requête qui modifie quelque chose exige l'en-tête `X-CSRF-Token`, copie du cookie `review_csrf` ;
   - après 5 échecs en 15 minutes, une adresse est bloquée (429).
-- Routes : `POST /api/review/auth/login`, `POST /api/review/auth/logout`, `GET /api/review/auth/me`.
+- Routes de connexion : `POST /api/review/auth/login`, `POST /api/review/auth/logout`, `GET /api/review/auth/me`.
+- Routes des documents (`/api/review/documents`) :
+  - `GET` : liste triée (en attente, correction demandée, validés à relire par le référent, puis les autres), compteurs par statut, filtres `status`, `language`, `kind` (`web` ou `pdf`) et `q` (titre) ;
+  - `GET /{id}` : fiche et historique complet ; `GET /{id}/chunks?offset=&limit=` : extraits lus dans Qdrant dans l'ordre du texte, quel que soit leur statut (50 au plus par page, 503 si Qdrant ne répond pas) ;
+  - `POST /{id}/decision` (`validated`, `rejected` ou `changes_requested`, avec le `document_hash` lu) : refusée en 409 si le contenu a changé, en 422 sans commentaire pour un rejet ou une correction. La décision est historisée puis recopiée aussitôt dans Qdrant ; `index_sync` dit si la recopie a réussi ;
+  - `POST /{id}/comments` : commentaire sans changement de statut ; `POST /{id}/resync` : nouvelle recopie du statut dans Qdrant.
 
 ## Worker et agent (CDC §2.3 K1 à K8, §6, ADR-020)
 - Graphe LangGraph ([`app/agent/graph.py`](app/agent/graph.py)) : type de message et commandes, triage par Haiku 5.5 doublé de règles déterministes (urgence, détresse, médicament), recherche dans Qdrant (extraits `validated`, langues `fr` et `en`), génération, garde-fou, envoi par l'API Graph de Meta.

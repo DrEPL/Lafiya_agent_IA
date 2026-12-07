@@ -15,6 +15,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from app.api.review import router as review_router
 from app.api.review_auth import router as review_auth_router
 from app.core.config import get_settings
 from app.core.database import init_database
@@ -22,6 +23,7 @@ from app.core.logging import event_logger
 from app.core.middleware import RequestLoggingMiddleware
 from app.core.redis import create_redis_client
 from app.models.schemas import DocumentReview, LogEntry, LogSource, Reviewer, SourceDocument
+from app.services.qdrant import create_qdrant_client
 
 logger = logging.getLogger("lafiya.review")
 
@@ -30,15 +32,17 @@ REVIEW_MODELS = [SourceDocument, DocumentReview, Reviewer, LogEntry]
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
-    """Connexions MongoDB et Redis, buffer de logs (source « review »)."""
+    """Connexions MongoDB, Redis et Qdrant, buffer de logs (source « review »)."""
     settings = get_settings()
     logger.info("Démarrage de l'API de validation (env: %s)...", settings.ENVIRONMENT)
     mongo_client = await init_database(settings, REVIEW_MODELS)
     event_logger.start(LogSource.REVIEW)
     app.state.redis = create_redis_client(settings.REDIS_URL)
+    app.state.qdrant = create_qdrant_client(settings)
 
     yield
 
+    await app.state.qdrant.close()
     await app.state.redis.aclose()
     await event_logger.stop()
     await mongo_client.close()
@@ -59,3 +63,4 @@ app = FastAPI(
 
 app.add_middleware(RequestLoggingMiddleware)
 app.include_router(review_auth_router)
+app.include_router(review_router)

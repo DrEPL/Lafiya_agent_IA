@@ -40,11 +40,14 @@ Règle : si la réponse à "pourquoi ce choix ?" n'est pas ici, c'est une dette 
   - stack : Next.js 16, Tailwind CSS v4, axios, TanStack Query, shadcn/ui, zod, Vitest et Testing Library ;
   - outillage et déploiement : npm, `next start`, avec une réécriture de `/api/review` vers FastAPI (une seule origine, pas de CORS) ;
   - le validateur lit les extraits de Qdrant et suit un lien vers la source ; les PDF locaux ne sont pas servis.
-- **Mise en œuvre en 10 commits.** Le premier ajoute le modèle de données, l'entrée `reset_by_ingestion` et le script de reprise ; le deuxième, la recopie des statuts dans Qdrant et la réconciliation ; le troisième, l'application de validation, les comptes (`scripts/reviewers.py`) et les sessions.
+- **Mise en œuvre en 10 commits.** Le premier ajoute le modèle de données, l'entrée `reset_by_ingestion` et le script de reprise ; le deuxième, la recopie des statuts dans Qdrant et la réconciliation ; le troisième, l'application de validation, les comptes (`scripts/reviewers.py`) et les sessions ; le quatrième, les routes des documents (liste, fiche, extraits, décision, commentaire, nouvelle recopie).
 - **Précisions de mise en œuvre** (2026-12-07) :
   - aucune variable d'environnement nouvelle : le port se choisit au lancement (8001 en développement), et le cookie est `Secure` dès que `ENVIRONMENT` n'est pas `development` ;
   - la limite de tentatives compte par adresse, prise dans `X-Forwarded-For` posé par Next.js. C'est acceptable parce que l'API n'est joignable que par le front, et qu'une clé de 256 bits ne se devine pas ;
-  - le compte est relu à chaque requête, si bien qu'un compte désactivé perd ses sessions ouvertes ; Redis ne garde que l'empreinte de l'identifiant de session.
+  - le compte est relu à chaque requête, si bien qu'un compte désactivé perd ses sessions ouvertes ; Redis ne garde que l'empreinte de l'identifiant de session ;
+  - une décision identique au statut en place est acceptée : c'est ainsi que le référent valide un document validé par le responsable du projet ;
+  - les extraits d'un document sont lus en entier dans Qdrant puis triés par `chunk_index`, qui n'a pas d'index de tri ; un document compte au plus quelques centaines d'extraits ;
+  - le type (fiche Web ou PDF) se déduit de l'URL source, `source_documents` ne le stockant pas.
 
 **Conséquences** :
 - Le CDC §7.6 devient vérifiable document par document, avec la trace de chaque décision.

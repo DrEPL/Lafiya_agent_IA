@@ -1,4 +1,4 @@
-"""Dépendances de l'API de validation : Redis, comptes, session, CSRF (ADR-027)."""
+"""Dépendances de l'API de validation (ADR-027) : Redis, Qdrant, stockage, session, CSRF."""
 
 from dataclasses import dataclass
 from typing import Annotated
@@ -7,8 +7,10 @@ import redis.asyncio as aioredis
 from beanie import PydanticObjectId
 from bson.errors import InvalidId
 from fastapi import Depends, HTTPException, Request, status
+from qdrant_client import AsyncQdrantClient
 
 from app.models.schemas import Reviewer, utcnow
+from app.services.review import MongoReviewStore, ReviewStore
 from app.services.review_auth import ReviewSession, close_session, read_session, same_token
 
 SESSION_COOKIE = "review_session"
@@ -19,6 +21,15 @@ CSRF_HEADER = "X-CSRF-Token"
 def get_redis(request: Request) -> aioredis.Redis:
     """Client Redis partagé, créé dans le lifespan de app.review_main."""
     return request.app.state.redis
+
+
+def get_qdrant(request: Request) -> AsyncQdrantClient:
+    """Client Qdrant partagé, créé dans le lifespan de app.review_main."""
+    return request.app.state.qdrant
+
+
+def get_store() -> ReviewStore:
+    return MongoReviewStore()
 
 
 class ReviewerDirectory:
@@ -44,6 +55,8 @@ def get_directory() -> ReviewerDirectory:
 
 RedisDep = Annotated[aioredis.Redis, Depends(get_redis)]
 DirectoryDep = Annotated[ReviewerDirectory, Depends(get_directory)]
+QdrantDep = Annotated[AsyncQdrantClient, Depends(get_qdrant)]
+StoreDep = Annotated[ReviewStore, Depends(get_store)]
 
 
 @dataclass(frozen=True)
