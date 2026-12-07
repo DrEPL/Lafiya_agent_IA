@@ -55,7 +55,7 @@ from app.agent.prompts.triage import (
     wolof_triage_user_prompt,
 )
 
-PROMPT_VERSION = "2026-12-03.5"
+PROMPT_VERSION = "2026-12-07.1"
 
 __all__ = [
     "ANSWER_LANGUAGE_NAMES",
