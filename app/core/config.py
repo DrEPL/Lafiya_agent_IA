@@ -81,14 +81,14 @@ class Settings(BaseSettings):
     ELEVENLABS_STT_MODEL: str = "scribe_v3"
     # Seul eleven_v4 prononce le wolof (liste des modèles vérifiée le 2026-12-03)
     ELEVENLABS_TTS_MODEL: str = "eleven_v4"
-    # Voix prédéfinie (George) : les voix de la bibliothèque, dont les voix
-    # africaines, demandent une offre payante
-    ELEVENLABS_VOICE_ID: str = "JBFqnCBsd6RMkjVDRZzb"
-    # Voix choisies par le responsable du projet le 2026-12-03, toutes deux de
-    # la bibliothèque (offre payante) : Ropako (féminine, accent africain)
-    # pour une femme, Bakumba (masculine, accent africain) pour le wolof, femmes
-    # et hommes. Refusées sur l'offre gratuite : voix par défaut. Vide : voix
-    # par défaut
+    # Uniquement des voix africaines (décision du responsable du projet du
+    # 2026-12-07), toutes de la bibliothèque (offre payante). Voix par défaut :
+    # Bakumba (masculine, accent africain), pour un homme ou un genre inconnu
+    ELEVENLABS_VOICE_ID: str = "cEjGxRhK5rId1bacJPJr"
+    # Voix choisies le 2026-12-03 : Ropako (féminine, accent africain) pour une
+    # femme, Bakumba pour le wolof, femmes et hommes. Une voix refusée par
+    # l'offre du compte est remplacée par la voix par défaut. Vide : voix par
+    # défaut
     ELEVENLABS_VOICE_ID_FEMALE: str = "4SFJvuIUvxaPLgk8FoK3"
     ELEVENLABS_VOICE_ID_WOLOF: str = "cEjGxRhK5rId1bacJPJr"
     # OGG/Opus mono, seul format affiché comme note vocale par WhatsApp ;
