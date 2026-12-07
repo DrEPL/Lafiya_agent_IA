@@ -10,6 +10,7 @@ Conformité CDC (§8.2) :
   archivé et jamais supprimé (ADR-024).
 - SourceDocument : documents du corpus et statut de validation médicale (§7.6).
 - DocumentReview : historique des décisions de validation, en ajout seul (ADR-027).
+- Reviewer : compte d'un validateur, clé d'accès stockée hachée (ADR-027).
 - IngestionRun : rapport de chaque exécution du pipeline d'ingestion (§7.5).
 """
 
@@ -285,6 +286,25 @@ class SourceDocument(Document):
 
     class Settings:
         name = "source_documents"
+
+
+class Reviewer(Document):
+    """Compte d'un validateur des documents du corpus (ADR-027).
+
+    La clé d'accès n'est jamais stockée : seulement son SHA-256. Aucun numéro
+    ni adresse e-mail. Un compte désactivé ne peut plus se connecter, et ses
+    sessions ouvertes sont refusées à la requête suivante.
+    """
+
+    display_name: str
+    role: ReviewerRole
+    key_hash: Annotated[str, Indexed(unique=True)]
+    active: bool = True
+    created_at: datetime = Field(default_factory=utcnow)
+    last_login_at: datetime | None = None
+
+    class Settings:
+        name = "reviewers"
 
 
 class ReviewAction(StrEnum):

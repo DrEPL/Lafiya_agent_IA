@@ -36,6 +36,10 @@ Assistant WhatsApp d'information et d'orientation sur le **diabète** et l'**hyp
   ```powershell
   .venv\Scripts\taskiq.exe worker app.tasks.broker:broker app.tasks.process_message --workers 1
   ```
+- API de validation du corpus (application distincte, ADR-027), sur un port que le tunnel du webhook n'expose pas :
+  ```powershell
+  .venv\Scripts\python.exe -m uvicorn app.review_main:app --port 8001
+  ```
 - Tests (unitaires, et intégration contre le Redis local, ignorée s'il est arrêté) :
   ```powershell
   .venv\Scripts\python.exe -m pytest
@@ -47,6 +51,19 @@ Assistant WhatsApp d'information et d'orientation sur le **diabète** et l'**hyp
 - La tâche ne reçoit que `wamid`, `user_hash` et le type du message. Le texte et le numéro sont déposés dans Redis sous `payload:{wamid}` (TTL `PAYLOAD_TTL_SECONDS`, 24 heures), jamais dans MongoDB ni dans les logs.
 - Événements plus anciens que `WEBHOOK_MAX_AGE_SECONDS` (7 jours) ignorés ; statuts et réactions journalisés sans mise en file.
 - Timeline d'un message dans MongoDB : `logs.find({"message_id": "<wamid>"})`. Les événements sont écrits par lots (buffer, CDC §9.4).
+
+## Validation du corpus (ADR-027, en cours)
+- Application FastAPI distincte (`app.review_main:app`), sans broker ni webhook : MongoDB (`source_documents`, `document_reviews`, `reviewers`, `logs`) et Redis. Le front Next.js l'atteindra par une réécriture de `/api/review`.
+- Comptes des validateurs, réservés au responsable du projet. La clé d'accès s'affiche une seule fois ; seul son SHA-256 est stocké :
+  ```powershell
+  .venv\Scripts\python.exe -m scripts.reviewers add --name "Nom affiché" --role medical_referent
+  ```
+  Autres commandes : `list`, `rotate --id <id>` (nouvelle clé), `disable --id <id>` (sessions ouvertes refusées aussitôt). Rôles : `medical_referent`, `project_lead`.
+- Connexion :
+  - `POST /api/review/auth/login` avec la clé ouvre une session dans Redis pendant 8 h ; le cookie de session est `HttpOnly`, `SameSite=Strict`, et `Secure` hors développement ;
+  - toute requête qui modifie quelque chose exige l'en-tête `X-CSRF-Token`, copie du cookie `review_csrf` ;
+  - après 5 échecs en 15 minutes, une adresse est bloquée (429).
+- Routes : `POST /api/review/auth/login`, `POST /api/review/auth/logout`, `GET /api/review/auth/me`.
 
 ## Worker et agent (CDC §2.3 K1 à K8, §6, ADR-020)
 - Graphe LangGraph ([`app/agent/graph.py`](app/agent/graph.py)) : type de message et commandes, triage par Haiku 5.5 doublé de règles déterministes (urgence, détresse, médicament), recherche dans Qdrant (extraits `validated`, langues `fr` et `en`), génération, garde-fou, envoi par l'API Graph de Meta.

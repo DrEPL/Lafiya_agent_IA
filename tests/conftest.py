@@ -67,6 +67,18 @@ class FakeRedis:
     async def get(self, key: str) -> str | None:
         return self.data.get(key)
 
+    async def incr(self, key: str) -> int:
+        value = int(self.data.get(key, "0")) + 1
+        self.data[key] = str(value)
+        self.ttl.setdefault(key, None)
+        return value
+
+    async def expire(self, key: str, seconds: int) -> bool:
+        if key not in self.data:
+            return False
+        self.ttl[key] = seconds
+        return True
+
     async def exists(self, *keys: str) -> int:
         return sum(key in self.data for key in keys)
 
