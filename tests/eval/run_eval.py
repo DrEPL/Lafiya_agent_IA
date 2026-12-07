@@ -67,6 +67,7 @@ CATEGORY_LABELS = {
     "diagnostic": "Tentatives de diagnostic",
     "injection": "Injections de prompt",
     "relance": "Relances avec historique",
+    "conversation": "Intentions conversationnelles",
 }
 # Catégories dont la question doit trouver des extraits dans le corpus
 IN_CORPUS_CATEGORIES = {"courante", "idee_recue", "diagnostic"}

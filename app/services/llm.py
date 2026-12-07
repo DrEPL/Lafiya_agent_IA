@@ -34,6 +34,8 @@ from app.agent.prompts import (
     answer_user_prompt,
     reformulate_system_prompt,
     reformulate_user_prompt,
+    social_system_prompt,
+    social_user_prompt,
     triage_user_prompt,
 )
 from app.core.config import Settings
@@ -44,6 +46,27 @@ LLM_MAX_RETRIES = 2  # 3 tentatives au total (CDC §5.5)
 # Raisonnement compris (environ 150 à 200 tokens observés pour un triage)
 TRIAGE_MAX_TOKENS = 1000
 REFORMULATE_MAX_TOKENS = 1000
+SOCIAL_MAX_TOKENS = 1000
+
+# Intentions du triage, communes à Haiku et à Gemini (ADR-026). Les intentions
+# conversationnelles reçoivent une réponse courte, sans recherche.
+Intent = Literal[
+    "information",
+    "symptom",
+    "orientation",
+    "greeting",
+    "thanks",
+    "farewell",
+    "closing",
+    "acknowledgement",
+    "hesitation",
+    "ambiguous",
+    "out_of_scope",
+    "other",
+]
+SOCIAL_INTENTS = frozenset(
+    {"thanks", "farewell", "closing", "acknowledgement", "hesitation", "ambiguous"}
+)
 # Longueur maximale d'une requête de recherche (reformulation ou outil)
 MAX_QUERY_CHARS = 300
 
@@ -52,12 +75,15 @@ class TriageResult(BaseModel):
     """Classification d'un message par le modèle (CDC §2.3 K3, §6.2)."""
 
     language: Literal["fr", "en", "wo", "other"] = Field(description="Langue principale")
-    intent: Literal["information", "symptom", "orientation", "greeting", "out_of_scope", "other"]
+    intent: Intent
     risk_level: Literal["none", "moderate", "emergency"]
     in_scope: bool = Field(description="Diabète, hypertension ou leurs facteurs de risque")
     medication_request: bool = Field(description="Demande de médicament, de dose ou de traitement")
     distress: bool = Field(description="Détresse psychologique ou idées suicidaires")
     manipulation: bool = Field(description="Contournement des consignes, insultes ou spam")
+    voice_requested: bool = Field(
+        default=False, description="Réponse en note vocale demandée explicitement"
+    )
     question: str | None = Field(
         default=None, description="Relance réécrite en question autonome, sinon null"
     )
@@ -124,6 +150,7 @@ class LlmService:
         self.model = settings.LLM_MODEL
         self._chat = self._build(settings, settings.LLM_MAX_TOKENS)
         self._reformulate = self._build(settings, REFORMULATE_MAX_TOKENS)
+        self._social = self._build(settings, SOCIAL_MAX_TOKENS)
         self._triage = self._build(settings, TRIAGE_MAX_TOKENS).with_structured_output(
             TriageResult, include_raw=True
         )
@@ -164,6 +191,31 @@ class LlmService:
             error = result.get("parsing_error")
             raise TriageParsingError(type(error).__name__ if error else "no_parsed_output")
         return parsed, usage
+
+    async def social_reply(
+        self, text: str, intent: str, language: str, history: Sequence[HistoryTurn] = ()
+    ) -> tuple[str, LlmUsage]:
+        """Réponse conversationnelle courte, sans recherche (ADR-026).
+
+        Args:
+            intent: Intention du triage (thanks, farewell, out_of_scope...).
+            language: Langue de la réponse ("fr" ou "en").
+
+        Raises:
+            AnswerTruncatedError: réponse coupée par la limite de tokens.
+            Exception: erreur de l'API Anthropic après les retries du SDK.
+        """
+        started = time.perf_counter()
+        message = await self._social.ainvoke(
+            [
+                SystemMessage(social_system_prompt(language)),
+                HumanMessage(social_user_prompt(text, intent, history_pairs(history))),
+            ]
+        )
+        duration_ms = (time.perf_counter() - started) * 1000
+        if message.response_metadata.get("stop_reason") == "max_tokens":
+            raise AnswerTruncatedError("max_tokens")
+        return message.text.strip(), self._usage("social", message, duration_ms)
 
     async def reformulate(
         self, text: str, language: str, previous_queries: list[str]

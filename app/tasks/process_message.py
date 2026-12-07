@@ -221,7 +221,7 @@ async def _save_conversation(
             text=(result.get("transcript") or "") if voice else (text or ""),
             message_type=message_type,
             language=result.get("detected_language"),
-            text_fr=result.get("translation_fr") if voice else None,
+            text_fr=result.get("translation_fr"),
             channel="voice" if voice else "text",
         )
     ]
@@ -268,7 +268,8 @@ async def _complete(
             safety_flags=result.get("flags", []),
             chunk_ids=[chunk.chunk_id for chunk in chunks],
             scores=[round(chunk.score, 4) for chunk in chunks],
-            model_id=ctx.settings.LLM_MODEL if usage else None,
+            # Haiku, Gemini ou les deux (ADR-026)
+            model_id=", ".join(dict.fromkeys(call.model for call in usage)) or None,
             prompt_version=PROMPT_VERSION if usage else None,
             corpus_version=chunks[0].corpus_version if chunks else None,
             guardrail_passed=result.get("guardrail_passed"),

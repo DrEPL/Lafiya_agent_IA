@@ -157,12 +157,19 @@ class SpeechSynthesizer:
         self._female_voice_id = female_voice_id
         self._wolof_voice_id = wolof_voice_id
         self._output_format = output_format
+        # Voix refusées par l'offre du compte (HTTP 402) : plus redemandées
+        # jusqu'au redémarrage du worker (ADR-026)
+        self._refused: set[str] = set()
 
     def voice_for(self, language: str, gender: str | None) -> str:
         """Voix de la note : wolof d'abord, puis genre indiqué, sinon voix par défaut."""
-        if language == "wo" and self._wolof_voice_id:
+        if language == "wo" and self._wolof_voice_id and self._wolof_voice_id not in self._refused:
             return self._wolof_voice_id
-        if gender == "female" and self._female_voice_id:
+        if (
+            gender == "female"
+            and self._female_voice_id
+            and self._female_voice_id not in self._refused
+        ):
             return self._female_voice_id
         return self.voice_id
 
@@ -179,6 +186,7 @@ class SpeechSynthesizer:
         except ExternalServiceError as exc:
             if exc.status_code != 402 or voice_id == self.voice_id:
                 raise
+            self._refused.add(voice_id)
         # Voix de la bibliothèque refusée par l'offre gratuite : voix par défaut
         return Speech(await self._convert(text, language, self.voice_id), self.voice_id, True)
 

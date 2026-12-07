@@ -25,7 +25,7 @@ from app.services.store import (
     TraceRecord,
     TurnRecord,
 )
-from app.services.translation import TranslationUsage, WolofUnderstanding
+from app.services.translation import TranslationUsage, WolofAnswer, WolofReply, WolofTriage
 from app.services.voice import Speech, Transcription
 from app.services.whatsapp import MediaTooLargeError
 
@@ -106,6 +106,8 @@ class FakeLlm:
         self.triage_histories: list[list[HistoryTurn]] = []
         self.reformulate_calls: list[tuple[str, str, list[str]]] = []
         self.answer_calls: list[AnswerCall] = []
+        self.social_value: str | Exception = "Avec plaisir, je reste disponible si besoin."
+        self.social_calls: list[tuple[str, str, str]] = []
 
     async def triage(
         self, text: str, history: Sequence[HistoryTurn] = ()
@@ -151,6 +153,14 @@ class FakeLlm:
             raise value
         message = value if isinstance(value, AIMessage) else AIMessage(content=value)
         return message, LlmUsage("answer", self.model, 500, 80, 9.0)
+
+    async def social_reply(
+        self, text: str, intent: str, language: str, history: Sequence[HistoryTurn] = ()
+    ) -> tuple[str, LlmUsage]:
+        self.social_calls.append((text, intent, language))
+        if isinstance(self.social_value, Exception):
+            raise self.social_value
+        return self.social_value, LlmUsage("social", self.model, 120, 15, 3.0)
 
 
 class FakeEmbedder:
@@ -283,30 +293,97 @@ class FakeSynthesizer:
         return Speech(AUDIO, self.voice_id)
 
 
+WOLOF_QUESTION = "Ndax sukkar dafay wàll?"
+WOLOF_FR = "Le diabète est-il contagieux ?"
+WOLOF_ANSWER = "Déedéet, sukkar du wàll."
+WOLOF_ANSWER_FR = "Non, le diabète n'est pas contagieux."
+
+
+def wolof_triage(**overrides: Any) -> WolofTriage:
+    values: dict[str, Any] = {
+        "langue_detectee": "wo",
+        "transcription_originale": WOLOF_QUESTION,
+        "traduction_fr": WOLOF_FR,
+        "intent": "information",
+        "risk_level": "none",
+        "in_scope": True,
+        "medication_request": False,
+        "distress": False,
+        "manipulation": False,
+        "question_fr": None,
+        "requete_recherche": "diabète contagion transmission",
+        "langue_demandee": None,
+        "confiance": 0.9,
+    }
+    values.update(overrides)
+    return WolofTriage(**values)
+
+
 class FakeTranslator:
+    """Gemini simulé : tri, reformulation, réponse et traductions du wolof (ADR-026)."""
+
     model = "fake-gemini"
 
     def __init__(self) -> None:
-        self.understanding: WolofUnderstanding | Exception = WolofUnderstanding(
-            langue_detectee="wo",
-            transcription_originale="Ndax sukkar dafay wàll?",
-            traduction_fr="Le diabète est-il contagieux ?",
-            confiance=0.9,
+        self.triage_value: WolofTriage | Exception = wolof_triage()
+        self.answer_value: WolofAnswer | Exception = WolofAnswer(
+            reponse_wo=WOLOF_ANSWER, reponse_fr=WOLOF_ANSWER_FR
+        )
+        self.social_value: WolofReply | Exception = WolofReply(
+            reponse_wo="Jërëjëf, ba beneen yoon.", reponse_fr="Merci, à une prochaine fois."
         )
         self.wolof_error: Exception | None = None
         self.wolof_override: str | None = None
-        self.to_french_calls: list[str] = []
+        self.triage_calls: list[str] = []
         self.detected_codes: list[str | None] = []
+        self.histories: list[list[HistoryTurn]] = []
+        self.answer_calls: list[tuple[str, list[str], bool]] = []
+        self.social_calls: list[tuple[str, str]] = []
+        self.reformulate_calls: list[str] = []
         self.to_wolof_calls: list[tuple[str, bool]] = []
 
-    async def to_french(
-        self, transcript: str, detected_code: str | None = None
-    ) -> tuple[WolofUnderstanding, TranslationUsage]:
-        self.to_french_calls.append(transcript)
+    async def triage(
+        self,
+        text: str,
+        detected_code: str | None = None,
+        history: Sequence[HistoryTurn] = (),
+    ) -> tuple[WolofTriage, TranslationUsage]:
+        self.triage_calls.append(text)
         self.detected_codes.append(detected_code)
-        if isinstance(self.understanding, Exception):
-            raise self.understanding
-        return self.understanding, TranslationUsage("to_french", self.model, 50, 30)
+        self.histories.append(list(history))
+        if isinstance(self.triage_value, Exception):
+            raise self.triage_value
+        return self.triage_value, TranslationUsage("triage", self.model, 60, 40)
+
+    async def reformulate(
+        self, text: str, language: str, previous_queries: list[str]
+    ) -> tuple[str, TranslationUsage]:
+        self.reformulate_calls.append(text)
+        return f"requête gemini {len(self.reformulate_calls)}", TranslationUsage(
+            "reformulate", self.model, 30, 10
+        )
+
+    async def answer(
+        self,
+        question_fr: str,
+        chunks: Sequence[RetrievedChunk],
+        history: Sequence[HistoryTurn] = (),
+        *,
+        voice: bool = False,
+        gender: str | None = None,
+    ) -> tuple[WolofAnswer, TranslationUsage]:
+        self.answer_calls.append((question_fr, [c.chunk_id for c in chunks], voice))
+        if isinstance(self.answer_value, Exception):
+            raise self.answer_value
+        return self.answer_value, TranslationUsage("answer", self.model, 400, 90)
+
+    async def social(
+        self, text_fr: str, intent: str, history: Sequence[HistoryTurn] = ()
+    ) -> tuple[WolofReply, TranslationUsage]:
+        self.social_calls.append((text_fr, intent))
+        if isinstance(self.social_value, Exception):
+            raise self.social_value
+        return self.social_value, TranslationUsage("social", self.model, 50, 20)
 
     async def to_wolof(
         self, text_fr: str, *, cache: bool = False

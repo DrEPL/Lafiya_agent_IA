@@ -3,11 +3,15 @@
 Partagé par le nœud send et par les outils d'envoi du modèle, pour que
 l'ordre (accueil d'abord), la journalisation et les replis soient identiques.
 
+Langue (ADR-026) : la réponse part dans la langue choisie explicitement par
+l'utilisateur, sinon dans celle de son message, écrit ou vocal. Un texte
+français destiné à une personne qui écrit ou parle wolof (message standard,
+réponse de Haiku) est traduit par Gemini, puis la traduction repasse le
+garde-fou (ses règles chiffrées, numéro et dose, ne dépendent pas de la
+langue). Si la traduction échoue ou ne passe pas, le texte part en français.
+Une réponse déjà rédigée en wolof par Gemini n'est pas retraduite.
+
 Note vocale :
-- Réponse lue en wolof : le texte français, déjà contrôlé par le garde-fou,
-  est traduit par Gemini, puis la traduction repasse le garde-fou (ses règles
-  chiffrées, numéro et dose, ne dépendent pas de la langue). Si la
-  traduction échoue ou ne passe pas, la note est lue en français.
 - Synthèse ElevenLabs, dépôt sur /media, envoi avec voice=true. Le média
   déposé est supprimé chez Meta à la réception du statut « delivered » ou
   « read » (webhook) ; il est supprimé tout de suite si l'envoi échoue.
@@ -15,6 +19,7 @@ Note vocale :
 - L'audio reste en mémoire ; ni l'audio ni le texte ne sont journalisés.
 """
 
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -26,6 +31,8 @@ from app.core.logging import event_logger
 from app.models.schemas import LogLevel
 from app.services.retry import ExternalServiceError
 
+# Nombres d'un texte, chiffres seulement (« 15 15 » compte comme 15 et 15)
+NUMBER = re.compile(r"\d+")
 TEXT = "text"
 VOICE = "voice"
 FALLBACK_KIND = "fallback"
@@ -36,16 +43,20 @@ class Outgoing:
     """Message à envoyer.
 
     Attributes:
-        kind: "welcome", "generated" ou nom du message standard.
-        text: Texte dans la langue de rédaction (français pour une note en wolof).
+        kind: "welcome", "generated", "social" ou nom du message standard.
+        text: Texte à envoyer.
         channel: "text" ou "voice".
         standard: Message standard : sa traduction en wolof est gardée en cache.
+        language: Langue de text ; None : langue de rédaction de l'état.
+        text_fr: Version française de text quand il est en wolof (réponse de Gemini).
     """
 
     kind: str
     text: str
     channel: str = TEXT
     standard: bool = False
+    language: str | None = None
+    text_fr: str | None = None
 
 
 @dataclass
@@ -66,11 +77,16 @@ class Delivery:
         }
 
 
-def voice_reply_language(state: Mapping[str, Any]) -> str:
-    """Langue de la note de réponse : choix de l'utilisateur ou langue parlée."""
-    language = state.get("reply_voice_language")
+def reply_language_of(state: Mapping[str, Any]) -> str:
+    """Langue de la réponse : choix explicite de l'utilisateur, sinon celle du message."""
+    language = state.get("reply_language")
     if language in ("fr", "en", "wo"):
         return language
+    return writing_language(state)
+
+
+def writing_language(state: Mapping[str, Any]) -> str:
+    """Langue de rédaction des textes produits en français ou en anglais."""
     return "en" if state.get("language") == "en" else "fr"
 
 
@@ -85,10 +101,13 @@ async def deliver(
     """
     wamid = state["wamid"]
     result = Delivery()
+    target = reply_language_of(state)
     for item in outgoing:
-        text, language, text_fr = item.text, state.get("language"), None
+        language = item.language or writing_language(state)
+        text, text_fr = item.text, item.text_fr
+        if target == "wo" and language != "wo":
+            text, language, text_fr = await _wolof_text(state, deps, item)
         if item.channel == VOICE and deps.synthesizer is not None:
-            text, language, text_fr = await _spoken_text(state, deps, item)
             if await _send_voice(state, deps, item, text, language, text_fr, result):
                 continue
         try:
@@ -116,28 +135,43 @@ async def deliver(
     return result
 
 
-async def _spoken_text(
+def translation_problems(item: Outgoing, wolof: str) -> list[str]:
+    """Motifs de refus d'une traduction en wolof.
+
+    Message standard : il cite parfois les numéros vérifiés de
+    emergency_contacts ; la traduction doit garder exactement les mêmes
+    nombres, ni plus ni moins. Autre texte : garde-fou complet, dont seules
+    les règles chiffrées (numéro, dose) portent vraiment sur le wolof.
+    """
+    if item.standard:
+        same = sorted(NUMBER.findall(wolof)) == sorted(NUMBER.findall(item.text))
+        return [] if same else ["numbers_changed"]
+    return check_answer(wolof).reasons
+
+
+async def _wolof_text(
     state: Mapping[str, Any], deps: AgentDeps, item: Outgoing
 ) -> tuple[str, str, str | None]:
-    """Texte à lire, sa langue, et le texte français d'origine s'il a été traduit."""
+    """Texte traduit en wolof, sa langue, et le texte français d'origine.
+
+    Repli sur le texte français si Gemini manque, échoue, ou si la traduction
+    ne passe pas les règles chiffrées du garde-fou.
+    """
     wamid = state["wamid"]
-    language = voice_reply_language(state)
-    if language != "wo":
-        return item.text, language, None
     if deps.translator is None:
         event_logger.emit(
-            "voice_translation_skipped", message_id=wamid, detail={"reason": "no_translator"}
+            "translation_skipped", message_id=wamid, detail={"reason": "no_translator"}
         )
-        return item.text, "fr", None
+        return item.text, item.language or "fr", None
     try:
         wolof, usage = await deps.translator.to_wolof(item.text, cache=item.standard)
     except Exception as exc:
         log_step_failure(wamid, "translate_to_wolof", exc)
-        return item.text, "fr", None
-    check = check_answer(wolof)
+        return item.text, item.language or "fr", None
+    reasons = translation_problems(item, wolof)
     event_logger.emit(
         "translation_completed",
-        level=LogLevel.INFO if check.passed else LogLevel.WARNING,
+        level=LogLevel.WARNING if reasons else LogLevel.INFO,
         message_id=wamid,
         detail={
             "operation": "to_wolof",
@@ -147,11 +181,11 @@ async def _spoken_text(
             "input_tokens": usage.input_tokens if usage else 0,
             "output_tokens": usage.output_tokens if usage else 0,
             "chars": len(wolof),
-            "guardrail_reasons": check.reasons,
+            "guardrail_reasons": reasons,
         },
     )
-    if not check.passed:
-        return item.text, "fr", None
+    if reasons:
+        return item.text, item.language or "fr", None
     return wolof, "wo", item.text
 
 

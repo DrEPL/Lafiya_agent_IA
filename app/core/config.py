@@ -105,6 +105,9 @@ class Settings(BaseSettings):
     # Budget de raisonnement ; -1 : non transmis. Les modèles Gemini 3 refusent
     # ce paramètre (HTTP 400) ; 0 accélère une traduction sur Gemini 2.5
     GEMINI_THINKING_BUDGET: int = Field(default=-1, ge=-1)
+    # Niveau de raisonnement des modèles Gemini 3 ("minimal", "low"...) ; vide :
+    # non transmis. Prioritaire sur GEMINI_THINKING_BUDGET (ADR-026)
+    GEMINI_THINKING_LEVEL: str = ""
     # Taille maximale d'une note vocale reçue (environ 8 minutes en Opus)
     VOICE_MAX_INPUT_BYTES: int = Field(default=2_000_000, ge=10_000)
     # Longueur maximale d'une réponse lue (environ 30 à 40 secondes)

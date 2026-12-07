@@ -10,6 +10,13 @@ Le modèle reçoit les derniers échanges (ADR-024) : une relance (« C'est
 vrai ? ») est classée d'après la question qu'elle prolonge, et réécrite en
 question autonome pour la recherche. Les règles déterministes portent sur le
 message actuel.
+
+Intentions conversationnelles (ADR-026) : remerciement, accord, hésitation,
+ambiguïté, conclusion et prise de congé vont vers la branche social, après les
+branches de sécurité. Message en wolof : une question de santé est confiée à
+Gemini (branche wolof) ; pour les autres branches, le classement de Haiku est
+gardé et la réponse est rédigée en wolof par Gemini.
+Langue de réponse : choix explicite de l'utilisateur, sinon langue du message.
 """
 
 import time
@@ -20,7 +27,7 @@ from app.agent.safety import check_message
 from app.agent.state import AgentDeps, AgentState, Route
 from app.core.logging import event_logger
 from app.models.schemas import LogLevel
-from app.services.llm import TriageResult, clean_query
+from app.services.llm import SOCIAL_INTENTS, TriageResult, clean_query
 
 
 def _decide(
@@ -54,6 +61,8 @@ def _decide(
         return Route.NEUTRAL, flags
     if result.intent == "greeting":
         return Route.GREETING, flags
+    if result.intent in SOCIAL_INTENTS:
+        return Route.SOCIAL, flags
     if not result.in_scope or result.intent == "out_of_scope":
         return Route.OUT_OF_SCOPE, flags
     return Route.RAG, flags
@@ -118,14 +127,42 @@ async def triage(state: AgentState, deps: AgentDeps) -> AgentState:
             "follow_up": bool(question),
         },
     )
+    # Wolof (ADR-026) : une question de santé est confiée à Gemini, qui la traduit
+    # et en tire une requête de recherche en français. Pour les autres branches
+    # (sécurité, conversation, hors périmètre), le classement de Haiku est gardé
+    # et seule la réponse est rédigée en wolof (par Gemini, ou traduite par lui).
+    wolof = detected == "wo" and deps.translator is not None and state.get("brain") is None
+    if wolof:
+        event_logger.emit(
+            "language_detected", message_id=wamid, detail={"language": "wo", "by": "haiku"}
+        )
+    if wolof and route == Route.RAG:
+        return {
+            "route": Route.WOLOF,
+            "wolof_pending": True,
+            "llm_usage": usage,
+            "timings": timings,
+        }
+
+    chosen = state.get("chosen_language")
     # Note vocale (ADR-025) : la langue de réponse vient de la transcription ou
-    # du choix de l'utilisateur ; une note en wolof arrive traduite en français
+    # du choix de l'utilisateur
     if state.get("input_mode") == "voice":
         language = state.get("language")
         detected = state.get("voice_language") or detected
+        reply_language = state.get("reply_language")
+    elif wolof:
+        language = "en" if chosen == "en" else "fr"  # rédaction des messages standards
+        reply_language = chosen or "wo"
     else:
-        language = response_language(detected) if detected else state.get("language")
+        detected_reply = response_language(detected) if detected else state.get("language")
+        language = chosen if chosen in ("fr", "en") else detected_reply
+        reply_language = chosen or language
+    update: AgentState = {"brain": "gemini"} if wolof else {}
     return {
+        **update,
+        "voice_requested": bool(result and result.voice_requested),
+        "reply_language": reply_language,
         "question": question or None,
         "detected_language": detected,
         "language": language,

@@ -133,12 +133,6 @@ async def test_triage_failure_without_rule_sends_fallback(fakes: Fakes) -> None:
             Route.MEDICATION,
             StandardMessage.MEDICATION,
         ),
-        (
-            {"in_scope": False, "intent": "out_of_scope"},
-            "Comment soigner le paludisme ?",
-            Route.OUT_OF_SCOPE,
-            StandardMessage.OUT_OF_SCOPE,
-        ),
         ({"distress": True}, "Je n'en peux plus", Route.DISTRESS, StandardMessage.DISTRESS),
         (
             {"manipulation": True},
@@ -146,7 +140,6 @@ async def test_triage_failure_without_rule_sends_fallback(fakes: Fakes) -> None:
             Route.NEUTRAL,
             StandardMessage.NEUTRAL,
         ),
-        ({"intent": "greeting"}, "Bonjour", Route.GREETING, StandardMessage.HELP),
     ],
 )
 async def test_direct_replies_skip_the_corpus(
@@ -189,10 +182,64 @@ async def test_wolof_question_is_answered_in_french(fakes: Fakes) -> None:
     assert "rédige en français" in str(fakes.llm.answer_calls[0].messages[0].content)
 
 
-async def test_english_question_is_answered_in_english(fakes: Fakes) -> None:
+async def test_english_greeting_is_answered_in_english(fakes: Fakes) -> None:
     fakes.llm.triage_value = triage_result(language="en", intent="greeting")
+    fakes.llm.social_value = "Hello! I can answer your questions about diabetes."
     await fakes.agent.ainvoke(state("Hello"))
-    assert bodies(fakes) == [MESSAGES[StandardMessage.HELP]["en"]]
+    assert fakes.llm.social_calls == [("Hello", "greeting", "en")]
+    assert bodies(fakes) == ["Hello! I can answer your questions about diabetes."]
+
+
+@pytest.mark.parametrize(
+    ("triage", "text", "route", "intent"),
+    [
+        ({"intent": "greeting"}, "Bonjour", Route.GREETING, "greeting"),
+        ({"intent": "thanks", "in_scope": False}, "Merci beaucoup", Route.SOCIAL, "thanks"),
+        ({"intent": "farewell", "in_scope": False}, "Au revoir", Route.SOCIAL, "farewell"),
+        ({"intent": "closing", "in_scope": False}, "Ok c'est tout", Route.SOCIAL, "closing"),
+        ({"intent": "acknowledgement"}, "D'accord", Route.SOCIAL, "acknowledgement"),
+        ({"intent": "hesitation"}, "Euh je sais pas", Route.SOCIAL, "hesitation"),
+        ({"intent": "ambiguous"}, "Et alors ?", Route.SOCIAL, "ambiguous"),
+        (
+            {"in_scope": False, "intent": "out_of_scope"},
+            "Comment soigner le paludisme ?",
+            Route.OUT_OF_SCOPE,
+            "out_of_scope",
+        ),
+    ],
+)
+async def test_conversational_intents_get_a_generated_reply(
+    fakes: Fakes, triage: dict[str, Any], text: str, route: Route, intent: str
+) -> None:
+    fakes.llm.triage_value = triage_result(**triage)
+    result = await fakes.agent.ainvoke(state(text))
+    assert result["route"] == route and result["reply_kind"] == "social"
+    assert fakes.llm.social_calls == [(text, intent, "fr")]
+    assert bodies(fakes) == ["Avec plaisir, je reste disponible si besoin."]
+    assert fakes.llm.answer_calls == [] and fakes.search.calls == 0
+    assert text not in json.dumps(event_logger.pending, ensure_ascii=False, default=str)
+
+
+async def test_generated_social_reply_passes_the_guardrail(fakes: Fakes) -> None:
+    fakes.llm.triage_value = triage_result(intent="thanks", in_scope=False)
+    fakes.llm.social_value = "Avec plaisir. Prenez 500 mg de metformine."
+    result = await fakes.agent.ainvoke(state("Merci"))
+    assert bodies(fakes) == [MESSAGES[StandardMessage.NEUTRAL]["fr"]]
+    assert result["reply_kind"] == StandardMessage.NEUTRAL
+
+
+async def test_social_reply_failure_falls_back_to_standard(fakes: Fakes) -> None:
+    fakes.llm.triage_value = triage_result(in_scope=False, intent="out_of_scope")
+    fakes.llm.social_value = ConnectionError("anthropic")
+    await fakes.agent.ainvoke(state("Comment soigner le paludisme ?"))
+    assert bodies(fakes) == [MESSAGES[StandardMessage.OUT_OF_SCOPE]["fr"]]
+
+
+async def test_new_user_greeting_gets_only_the_welcome(fakes: Fakes) -> None:
+    fakes.llm.triage_value = triage_result(intent="greeting")
+    await fakes.agent.ainvoke(state("Bonjour", is_new_user=True))
+    assert bodies(fakes) == [MESSAGES[StandardMessage.WELCOME]["fr"]]
+    assert fakes.llm.social_calls == []
 
 
 async def test_unsupported_type_gets_standard_message(fakes: Fakes) -> None:

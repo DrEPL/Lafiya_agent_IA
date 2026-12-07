@@ -16,6 +16,9 @@ CDC §2.3 K4 à K6, §6.3 à §6.5 ; reformulation et outils : ADR-022.
 - tools : exécute l'appel d'outil et ajoute les extraits trouvés à la trace.
   Note vocale (ADR-025) : le modèle dispose aussi des outils d'envoi et de
   profil ; un envoi réussi termine le graphe.
+- Branche wolof (ADR-026) : la reformulation est faite par Gemini ; le
+  garde-fou contrôle la traduction française de la réponse de Gemini, et ses
+  règles chiffrées le texte wolof.
 - guardrail : contrôle de la réponse ; échec : message de repli (§3.4).
 Toute erreur d'un service externe, après ses retries, mène au repli (§5.5),
 sauf l'échec d'une reformulation (aucune source) ou d'un outil (le modèle
@@ -32,7 +35,7 @@ from collections.abc import Sequence
 from langchain_core.messages import AIMessage, ToolMessage
 from pydantic import ValidationError
 
-from app.agent.delivery import voice_reply_language
+from app.agent.delivery import reply_language_of
 from app.agent.guardrail import check_answer
 from app.agent.nodes.common import (
     add_timing,
@@ -42,6 +45,7 @@ from app.agent.nodes.common import (
     retry_logger,
     step_key,
 )
+from app.agent.nodes.wolof import gemini_usage, wants_voice
 from app.agent.prompts import LANGUAGE_NAMES, NO_ANSWER_MARKER, VoicePrompt
 from app.agent.state import AgentDeps, AgentState, Route
 from app.agent.tools import (
@@ -150,7 +154,11 @@ async def reformulate(state: AgentState, deps: AgentDeps) -> AgentState:
     usage = list(state.get("llm_usage", []))
     started = time.perf_counter()
     try:
-        query, call = await deps.llm.reformulate(text, language, previous)
+        if state.get("brain") == "gemini" and deps.translator is not None:
+            query, gemini_call = await deps.translator.reformulate(text, language, previous)
+            call = gemini_usage(gemini_call, started)
+        else:
+            query, call = await deps.llm.reformulate(text, language, previous)
     except Exception as exc:
         log_step_failure(wamid, step, exc)
         return _no_source(state, step, started, "reformulation_failed", attempt - 1, usage)
@@ -206,9 +214,9 @@ async def generate(state: AgentState, deps: AgentDeps, tools: Sequence[AgentTool
     names = {tool.name for tool in offered}
     search_tool = SEARCH_TOOL_NAME if SEARCH_TOOL_NAME in names else None
     voice: VoicePrompt | None = None
-    if state.get("input_mode") == "voice":
+    if wants_voice(state):
         voice = VoicePrompt(
-            spoken_language=voice_reply_language(state),
+            spoken_language=reply_language_of(state),
             voice_tool=SEND_VOICE_TOOL_NAME if SEND_VOICE_TOOL_NAME in names else None,
             text_tool=SEND_TEXT_TOOL_NAME if SEND_TEXT_TOOL_NAME in names else None,
             profile_tool=PROFILE_TOOL_NAME if PROFILE_TOOL_NAME in names else None,
@@ -346,21 +354,34 @@ async def _execute(
 
 
 async def guardrail(state: AgentState) -> AgentState:
-    """Contrôle la réponse générée avant l'envoi."""
+    """Contrôle la réponse générée avant l'envoi.
+
+    Réponse de Gemini en wolof : contrôle complet de sa traduction française,
+    et règles chiffrées (numéro, dose) sur le texte wolof.
+    """
     wamid = state["wamid"]
-    result = check_answer(state.get("draft_answer") or "")
-    if result.passed:
+    draft = state.get("draft_answer") or ""
+    wolof = state.get("wolof_answer")
+    reasons = check_answer(draft).reasons
+    if wolof is not None:
+        reasons += [f"wo:{reason}" for reason in check_answer(wolof).reasons]
+    if not reasons:
         event_logger.emit("guardrail_passed", message_id=wamid)
-        return {
+        update: AgentState = {
             "route": Route.ANSWER,
             "guardrail_passed": True,
-            "final_answer": state.get("draft_answer"),
+            "final_answer": draft,
             "reply_kind": "generated",
         }
+        if wolof is not None and reply_language_of(state) == "wo":
+            update.update(final_answer=wolof, final_language="wo", final_text_fr=draft)
+        elif wolof is not None:
+            update["final_language"] = "fr"
+        return update
     event_logger.emit(
         "guardrail_failed",
         level=LogLevel.WARNING,
         message_id=wamid,
-        detail={"reasons": result.reasons},
+        detail={"reasons": reasons},
     )
     return {"route": Route.FALLBACK, "guardrail_passed": False}

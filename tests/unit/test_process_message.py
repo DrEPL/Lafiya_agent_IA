@@ -83,7 +83,7 @@ async def test_trace_links_answer_to_chunks_without_text(
     assert trace.chunk_ids == ["c1"] and trace.scores == [0.8]
     assert trace.reply_kind == "generated" and trace.guardrail_passed is True
     assert trace.input_tokens == 600 and trace.output_tokens == 100
-    assert trace.model_id == ctx.settings.LLM_MODEL and trace.corpus_version == "v1"
+    assert trace.model_id == "fake-model" and trace.corpus_version == "v1"
     assert TEXT not in json.dumps(trace.__dict__)
 
 

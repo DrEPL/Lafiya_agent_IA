@@ -120,9 +120,10 @@ class SearchCorpusTool:
 
     name: str = SEARCH_TOOL_NAME
     description: str = (
-        "Recherche d'autres extraits validés de documents de l'OMS sur le diabète, "
-        "l'hypertension artérielle et leurs facteurs de risque. À utiliser seulement "
-        "si les extraits déjà fournis ne permettent pas de répondre."
+        "Recherche d'autres extraits validés de documents de l'OMS sur le "
+        "diabète, l'hypertension artérielle et leurs facteurs de risque. À "
+        "utiliser seulement si les extraits déjà fournis ne permettent pas de "
+        "répondre."
     )
     args_model: type[BaseModel] = SearchCorpusArgs
 
@@ -237,11 +238,13 @@ class SendTool:
 class SaveUserProfileArgs(BaseModel):
     gender: Literal["female", "male"] | None = Field(
         default=None,
-        description="Seulement si la personne a dit explicitement être une femme ou un homme",
+        description=("Seulement si la personne a dit explicitement être une femme ou un homme"),
     )
     preferred_language: Literal["fr", "en", "wo"] | None = Field(
         default=None,
-        description="Seulement si la personne a dit explicitement dans quelle langue être répondue",
+        description=(
+            "Seulement si la personne a demandé explicitement à être répondue dans cette langue"
+        ),
     )
 
 
@@ -250,8 +253,10 @@ class SaveUserProfileTool:
 
     name: str = PROFILE_TOOL_NAME
     description: str = (
-        "Enregistre la langue de réponse ou le genre que la personne vient d'indiquer "
-        "explicitement. Ne jamais déduire le genre de la voix, du prénom ou du style."
+        "Enregistre la langue de réponse que la personne vient de demander "
+        "explicitement (« réponds-moi en wolof »), ou le genre qu'elle vient "
+        "d'indiquer explicitement. Parler une langue n'est pas une demande. Ne "
+        "jamais déduire le genre de la voix, du prénom ou du style."
     )
     args_model: type[BaseModel] = SaveUserProfileArgs
 
@@ -273,7 +278,7 @@ class SaveUserProfileTool:
         if language is not None:
             updates.update(
                 chosen_language=language,
-                reply_voice_language=language,
+                reply_language=language,
                 language="en" if language == "en" else "fr",
             )
             content += (
@@ -303,8 +308,10 @@ def build_tools(deps: AgentDeps) -> Sequence[AgentTool]:
                     deps,
                     SEND_VOICE_TOOL_NAME,
                     VOICE,
-                    "Envoie la réponse en note vocale. Réponse courte et orale, contrôlée "
-                    "avant l'envoi ; un seul envoi par message.",
+                    (
+                        "Envoie la réponse en note vocale. Réponse courte et orale, contrôlée "
+                        "avant l'envoi ; un seul envoi par message."
+                    ),
                 )
             )
         tools.append(
@@ -312,8 +319,10 @@ def build_tools(deps: AgentDeps) -> Sequence[AgentTool]:
                 deps,
                 SEND_TEXT_TOOL_NAME,
                 TEXT,
-                "Envoie la réponse par écrit, si la personne le demande. Réponse contrôlée "
-                "avant l'envoi ; un seul envoi par message.",
+                (
+                    "Envoie la réponse par écrit, si la personne le demande. Réponse "
+                    "contrôlée avant l'envoi ; un seul envoi par message."
+                ),
             )
         )
         tools.append(SaveUserProfileTool(deps.store))

@@ -16,16 +16,27 @@ from app.core.logging import event_logger
 from app.core.redis import DedupState, dedup_key, payload_key, voice_media_key
 from app.services.retry import ExternalServiceError
 from app.services.store import ContactInfo
-from app.services.translation import WolofUnderstanding
+from app.services.translation import WolofAnswer
 from app.services.voice import SpeechSynthesizer, Transcription, lafiya_language
 from app.services.whatsapp import MediaTooLargeError, WhatsAppSender, parse_webhook
 from app.tasks.process_message import handle_message
 from app.tasks.worker import WorkerContext
-from tests.agent_fakes import AUDIO, Fakes, send_call, tool_turn, transcription, triage_result
+from tests.agent_fakes import (
+    AUDIO,
+    WOLOF_ANSWER,
+    WOLOF_ANSWER_FR,
+    WOLOF_FR,
+    WOLOF_QUESTION,
+    Fakes,
+    send_call,
+    tool_turn,
+    transcription,
+    triage_result,
+    wolof_triage,
+)
 from tests.conftest import PHONE, FakeMediaDeleter, FakeRedis, encode, message_payload, sign
 
 USER = "hash-voice"
-WOLOF_FR = "Le diabète est-il contagieux ?"
 SHORT = (
     "Le diabète se manifeste souvent par une soif intense et une grande fatigue. "
     "Parlez-en à un soignant."
@@ -147,6 +158,14 @@ async def test_voice_refused_by_the_plan_falls_back_to_default() -> None:
     assert tts.voices == ["bakumba", "default"]
 
 
+async def test_refused_voice_is_not_asked_again() -> None:
+    voices, tts = synthesizer(refused={"bakumba"})
+    await voices.synthesize("Asalaa maalekum", "wo")
+    second = await voices.synthesize("Naka nga def?", "wo")
+    assert tts.voices == ["bakumba", "default", "default"]
+    assert (second.voice_id, second.fallback) == ("default", False)
+
+
 async def test_default_voice_refusal_is_not_retried() -> None:
     voices, tts = synthesizer(refused={"default"})
     with pytest.raises(ExternalServiceError) as error:
@@ -233,7 +252,8 @@ async def test_text_messages_keep_only_the_search_tool(fakes: Fakes) -> None:
     state = voice_state(message_type="text", text="Quels sont les signes du diabète ?")
     await fakes.agent.ainvoke(state)
     assert fakes.llm.answer_calls[0].tool_names == ["search_corpus"]
-    assert fakes.sender.typing == [] and fakes.transcriber.calls == []
+    # Accusé de lecture et indicateur aussi pour l'écrit (ADR-026), sans transcription
+    assert fakes.sender.typing == ["wamid.V1"] and fakes.transcriber.calls == []
     assert "note vocale" not in str(fakes.llm.answer_calls[0].messages[0].content)
 
 
@@ -263,21 +283,21 @@ async def test_french_voice_note_answered_by_the_send_tool(fakes: Fakes) -> None
     assert "signes du diabète" not in logged() and SHORT not in logged()
 
 
-async def test_wolof_voice_note_is_translated_both_ways(fakes: Fakes) -> None:
-    fakes.transcriber.result = transcription("Ndax sukkar dafay wàll?", "wo")
-    fakes.llm.answer_script = [tool_turn(send_call(SHORT))]
+async def test_wolof_voice_note_is_handled_by_gemini_alone(fakes: Fakes) -> None:
+    fakes.transcriber.result = transcription(WOLOF_QUESTION, "wo")
 
     result = await fakes.agent.ainvoke(voice_state())
 
-    assert fakes.translator.to_french_calls == ["Ndax sukkar dafay wàll?"]
-    assert fakes.llm.triage_calls == [WOLOF_FR]
-    assert fakes.embedder.queries[0] == WOLOF_FR
-    assert result["translation_fr"] == WOLOF_FR and result["voice_language"] == "wo"
-    assert fakes.translator.to_wolof_calls == [(SHORT, False)]
-    assert fakes.synthesizer.calls == [(f"[wo] {SHORT}", "wo")]
+    # Haiku n'est jamais appelé pour le wolof (ADR-026)
+    assert fakes.llm.triage_calls == [] and fakes.llm.answer_calls == []
+    assert fakes.translator.triage_calls == [WOLOF_QUESTION]
+    assert fakes.embedder.queries[0] == "diabète contagion transmission"
+    assert fakes.translator.answer_calls == [(WOLOF_FR, ["c1"], True)]
+    assert result["brain"] == "gemini" and result["translation_fr"] == WOLOF_FR
+    assert fakes.translator.to_wolof_calls == []  # réponse déjà en wolof
+    assert fakes.synthesizer.calls == [(WOLOF_ANSWER, "wo")]
     sent = result["sent_texts"][0]
-    assert (sent.language, sent.text_fr, sent.channel) == ("wo", SHORT, "voice")
-    assert "traduite en wolof" in str(fakes.llm.answer_calls[0].messages[0].content)
+    assert (sent.language, sent.text_fr, sent.channel) == ("wo", WOLOF_ANSWER_FR, "voice")
 
 
 async def test_text_answer_without_send_tool_is_still_read(fakes: Fakes) -> None:
@@ -395,25 +415,26 @@ async def test_failed_audio_send_deletes_the_uploaded_media(fakes: Fakes) -> Non
     assert fakes.sender.sent[-1][1] == SHORT
 
 
-async def test_wolof_translation_failure_reads_the_french_answer(fakes: Fakes) -> None:
-    fakes.transcriber.result = transcription("Ndax sukkar dafay wàll?", "wo")
-    fakes.translator.wolof_error = ExternalServiceError("gemini", "HTTP 503", transient=True)
-    fakes.llm.answer_script = [tool_turn(send_call(SHORT))]
+async def test_gemini_answer_failure_sends_the_fallback_in_wolof(fakes: Fakes) -> None:
+    fakes.transcriber.result = transcription(WOLOF_QUESTION, "wo")
+    fakes.translator.answer_value = ExternalServiceError("gemini", "HTTP 503", transient=True)
 
-    await fakes.agent.ainvoke(voice_state())
+    result = await fakes.agent.ainvoke(voice_state())
 
-    assert fakes.synthesizer.calls == [(SHORT, "fr")]
+    assert result["route"] == Route.FALLBACK
+    assert fakes.sender.sent[-1][1] == "[wo] " + MESSAGES[StandardMessage.FALLBACK]["fr"]
 
 
-async def test_wolof_translation_with_a_dose_is_not_read(fakes: Fakes) -> None:
-    fakes.transcriber.result = transcription("Ndax sukkar dafay wàll?", "wo")
-    fakes.translator.wolof_override = "Jëlal 500 mg metformine"
-    fakes.llm.answer_script = [tool_turn(send_call(SHORT))]
+async def test_wolof_answer_with_a_dose_is_blocked(fakes: Fakes) -> None:
+    fakes.transcriber.result = transcription(WOLOF_QUESTION, "wo")
+    fakes.translator.answer_value = WolofAnswer(
+        reponse_wo="Jëlal 500 mg metformine", reponse_fr="Le diabète se soigne."
+    )
 
-    await fakes.agent.ainvoke(voice_state())
+    result = await fakes.agent.ainvoke(voice_state())
 
-    assert fakes.synthesizer.calls == [(SHORT, "fr")]
-    assert names("translation_completed")[-1]["detail"]["guardrail_reasons"] == ["prescription"]
+    assert result["route"] == Route.FALLBACK and fakes.synthesizer.calls == []
+    assert names("guardrail_failed")[0]["detail"]["reasons"] == ["wo:prescription"]
 
 
 def arabic_script_transcription() -> Transcription:
@@ -429,29 +450,28 @@ def arabic_script_transcription() -> Transcription:
 
 async def test_unrecognized_language_is_identified_by_gemini(fakes: Fakes) -> None:
     fakes.transcriber.result = arabic_script_transcription()
-    fakes.llm.answer_script = [tool_turn(send_call(SHORT))]
 
     result = await fakes.agent.ainvoke(voice_state())
 
     assert fakes.translator.detected_codes == ["ara"]
-    assert result["voice_language"] == "wo" and result["text"] == WOLOF_FR
-    assert result["transcript"] == "Ndax sukkar dafay wàll?"  # réécrit en caractères latins
-    assert fakes.synthesizer.calls == [(f"[wo] {SHORT}", "wo")]
+    assert result["voice_language"] == "wo" and result["brain"] == "gemini"
+    assert result["transcript"] == WOLOF_QUESTION  # réécrit en caractères latins
+    assert fakes.synthesizer.calls == [(WOLOF_ANSWER, "wo")]
 
 
-async def test_other_language_is_answered_in_french(fakes: Fakes) -> None:
+async def test_other_language_is_answered_in_french_by_haiku(fakes: Fakes) -> None:
     fakes.transcriber.result = arabic_script_transcription()
-    fakes.translator.understanding = WolofUnderstanding(
+    fakes.translator.triage_value = wolof_triage(
         langue_detectee="autre",
         transcription_originale="السلام عليكم",
         traduction_fr="Bonjour, le diabète est-il contagieux ?",
-        confiance=0.8,
     )
     fakes.llm.answer_script = [tool_turn(send_call(SHORT))]
 
     result = await fakes.agent.ainvoke(voice_state())
 
-    assert result["voice_language"] == "fr"
+    assert result["brain"] == "haiku" and result["voice_language"] == "fr"
+    assert fakes.llm.triage_calls == ["Bonjour, le diabète est-il contagieux ?"]
     assert result["translation_fr"] == "Bonjour, le diabète est-il contagieux ?"
     assert fakes.synthesizer.calls == [(SHORT, "fr")]
 
@@ -492,7 +512,7 @@ async def test_save_user_profile_records_only_stated_choices(fakes: Fakes) -> No
         "chosen_language": "wo",
         "gender": "female",
     }
-    assert result["reply_voice_language"] == "wo"
+    assert result["reply_language"] == "wo"
     assert fakes.synthesizer.calls == [(f"[wo] {SHORT}", "wo")]
     profile_event = next(
         e for e in names("tool_called") if e["detail"]["tool"] == "save_user_profile"
@@ -552,25 +572,23 @@ async def test_worker_keeps_text_history_and_tracks_media(
     ctx: WorkerContext, fake_redis: FakeRedis, fakes: Fakes
 ) -> None:
     fakes.store.profiles[USER] = {"language": "fr"}
-    fakes.transcriber.result = transcription("Ndax sukkar dafay wàll? 77 123 45 67", "wo")
-    fakes.translator.understanding = WolofUnderstanding(
-        langue_detectee="wo",
-        transcription_originale="Ndax sukkar dafay wàll? 77 123 45 67",
-        traduction_fr=WOLOF_FR,
-        confiance=0.9,
+    fakes.transcriber.result = transcription(f"{WOLOF_QUESTION} 77 123 45 67", "wo")
+    fakes.translator.triage_value = wolof_triage(
+        transcription_originale=f"{WOLOF_QUESTION} 77 123 45 67"
     )
-    fakes.llm.answer_script = [tool_turn(send_call(SHORT))]
     await deposit_audio(fake_redis, "wamid.V9")
 
     await handle_message("wamid.V9", USER, "audio", ctx)
 
     user_turn, reply = fakes.store.user_turns(USER)
     assert (user_turn.channel, user_turn.message_type) == ("voice", "audio")
-    assert user_turn.text == "Ndax sukkar dafay wàll? [numéro masqué]"
+    assert user_turn.text == f"{WOLOF_QUESTION} [numéro masqué]"
     assert user_turn.text_fr == WOLOF_FR
-    assert (reply.channel, reply.language, reply.text_fr) == ("voice", "wo", SHORT)
+    assert (reply.channel, reply.language) == ("voice", "wo")
+    assert (reply.text, reply.text_fr) == (WOLOF_ANSWER, WOLOF_ANSWER_FR)
     assert await fake_redis.get(voice_media_key("wamid.VOICE1")) == "media-1"
-    assert fakes.store.traces["wamid.V9"].input_mode == "voice"
+    trace = fakes.store.traces["wamid.V9"]
+    assert trace.input_mode == "voice" and trace.model_id == "fake-gemini"
     assert fakes.store.profiles[USER]["language"] == "wo"
 
 

@@ -13,9 +13,10 @@
   vérifiés part d'abord, puis le message est lu. L'accueil reste écrit.
 """
 
-from app.agent.delivery import VOICE, Outgoing, deliver
+from app.agent.delivery import TEXT, VOICE, Outgoing, deliver
 from app.agent.messages import StandardMessage, render
 from app.agent.nodes.common import log_step_failure
+from app.agent.nodes.wolof import wants_voice
 from app.agent.state import AgentDeps, AgentState, Route
 from app.core.logging import event_logger
 from app.services.store import ContactInfo
@@ -105,8 +106,14 @@ async def send(state: AgentState, deps: AgentDeps) -> AgentState:
     final_answer = state.get("final_answer")
     if final_answer:
         kind = str(state.get("reply_kind") or "generated")
-        standard = kind != "generated"
-        spoken = state.get("voice_text") or final_answer
+        standard = kind not in ("generated", "social")
+        # Réponse déjà dans la langue de réponse (Gemini en wolof) : pas retraduite
+        answer_language = state.get("final_language")
+        answer_fr = state.get("final_text_fr")
+        voice_text = state.get("voice_text")
+        spoken_language = None if voice_text else answer_language
+        spoken_fr = None if voice_text else answer_fr
+        spoken = voice_text or final_answer
         if voice and kind == "generated" and len(final_answer) > deps.voice_max_answer_chars:
             event_logger.emit(
                 "voice_skipped",
@@ -114,22 +121,22 @@ async def send(state: AgentState, deps: AgentDeps) -> AgentState:
                 detail={"reason": "too_long", "chars": len(final_answer)},
             )
             voice = False
+        written = Outgoing(kind, final_answer, TEXT, standard, answer_language, answer_fr)
+        read = Outgoing(kind, spoken, VOICE, standard, spoken_language, spoken_fr)
         if voice and route in (Route.EMERGENCY, Route.DISTRESS):
             # Les numéros vérifiés partent d'abord par écrit, puis le message est lu
-            outgoing.append(Outgoing(kind, final_answer))
-            outgoing.append(Outgoing(kind, spoken, VOICE, standard))
-        elif voice:
-            outgoing.append(Outgoing(kind, spoken, VOICE, standard))
+            outgoing.extend([written, read])
         else:
-            outgoing.append(Outgoing(kind, final_answer))
+            outgoing.append(read if voice else written)
     delivery = await deliver(state, deps, outgoing)
     return delivery.as_state()
 
 
 def _voice_reply(state: AgentState, deps: AgentDeps) -> bool:
-    """Réponse lue : note vocale reçue, synthèse disponible, branche qui s'y prête."""
+    """Réponse lue : note vocale reçue ou demandée explicitement (ADR-026),
+    synthèse disponible, branche qui s'y prête."""
     return (
-        state.get("input_mode") == "voice"
+        wants_voice(state)
         and deps.synthesizer is not None
         and state.get("route") not in TEXT_ONLY_ROUTES
     )

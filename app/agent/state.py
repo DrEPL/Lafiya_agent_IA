@@ -21,7 +21,12 @@ from app.services.llm import LlmUsage, TriageResult
 from app.services.qdrant import RetrievedChunk
 from app.services.retry import RetryCallback
 from app.services.store import ContactInfo, HistoryTurn
-from app.services.translation import TranslationUsage, WolofUnderstanding
+from app.services.translation import (
+    TranslationUsage,
+    WolofAnswer,
+    WolofReply,
+    WolofTriage,
+)
 from app.services.voice import Speech, Transcription
 
 
@@ -41,6 +46,8 @@ class Route(StrEnum):
     NO_SOURCE = "no_source"
     FALLBACK = "fallback"
     VOICE_NOT_UNDERSTOOD = "voice_not_understood"  # note vocale illisible (ADR-025)
+    SOCIAL = "social"  # remerciement, prise de congé, hésitation... (ADR-026)
+    WOLOF = "wolof"  # message en wolof repéré par Haiku : renvoi vers Gemini (ADR-026)
     ANSWER = "answer"  # réponse générée, garde-fou passé
 
 
@@ -77,21 +84,27 @@ class AgentState(TypedDict, total=False):
     gender: str | None  # genre indiqué par l'utilisateur, pour l'accord (ADR-025)
     # Note vocale (ADR-025)
     input_mode: str  # "text" ou "voice"
+    voice_requested: bool  # réponse en note vocale demandée explicitement (ADR-026)
     media_id: str | None  # identifiant du média chez Meta, jamais l'audio
     media_mime: str | None
     voice_language: str | None  # langue parlée : "fr", "en" ou "wo"
-    reply_voice_language: str | None  # langue de la note de réponse
+    detected_code: str | None  # langue reconnue par Scribe (note vocale)
+    # Aiguillage par langue (ADR-026)
+    brain: str  # "haiku" (français, anglais) ou "gemini" (wolof)
+    wolof_pending: bool  # message à trier par Gemini
+    reply_language: str | None  # langue de la réponse : choix explicite, sinon celle du message
     transcript: str | None  # transcription d'origine, jamais journalisée
     translation_fr: str | None  # traduction française du wolof, jamais journalisée
     # Triage (K3)
     question: str | None  # relance reformulée en question autonome, jamais journalisée
+    question_fr: str | None  # question en français pour la réponse de Gemini (ADR-026)
     detected_language: str | None
     language: str | None  # langue de réponse : "fr", "en", None = bilingue
     intent: str | None
     risk_level: str | None
     in_scope: bool | None
     flags: list[str]
-    route: Route
+    route: Route | None  # None : branche à choisir par le triage de Haiku (ADR-026)
     # RAG (K4 à K6)
     search_query: str | None  # dernière requête reformulée, jamais journalisée
     search_queries: list[str]  # reformulations essayées, jamais journalisées
@@ -103,6 +116,9 @@ class AgentState(TypedDict, total=False):
     guardrail_passed: bool | None
     # Réponse et envoi (K7)
     final_answer: str | None
+    final_language: str | None  # langue de final_answer, si déjà dans la langue de réponse
+    wolof_answer: str | None  # réponse de Gemini en wolof, contrôlée sur draft_answer
+    final_text_fr: str | None  # version française de final_answer en wolof (historique)
     voice_text: str | None  # message standard à lire, sans les numéros (ADR-025)
     reply_kind: str | None
     sent: list[str]
@@ -124,6 +140,10 @@ class LanguageModel(Protocol):
 
     async def reformulate(
         self, text: str, language: str, previous_queries: list[str]
+    ) -> tuple[str, LlmUsage]: ...
+
+    async def social_reply(
+        self, text: str, intent: str, language: str, history: Sequence[HistoryTurn] = ()
     ) -> tuple[str, LlmUsage]: ...
 
     async def answer(
@@ -201,9 +221,30 @@ class Synthesizer(Protocol):
 class Translator(Protocol):
     model: str
 
-    async def to_french(
-        self, transcript: str, detected_code: str | None = None
-    ) -> tuple[WolofUnderstanding, TranslationUsage]: ...
+    async def triage(
+        self,
+        text: str,
+        detected_code: str | None = None,
+        history: Sequence[HistoryTurn] = (),
+    ) -> tuple[WolofTriage, TranslationUsage]: ...
+
+    async def reformulate(
+        self, text: str, language: str, previous_queries: list[str]
+    ) -> tuple[str, TranslationUsage]: ...
+
+    async def answer(
+        self,
+        question_fr: str,
+        chunks: Sequence[RetrievedChunk],
+        history: Sequence[HistoryTurn] = (),
+        *,
+        voice: bool = False,
+        gender: str | None = None,
+    ) -> tuple[WolofAnswer, TranslationUsage]: ...
+
+    async def social(
+        self, text_fr: str, intent: str, history: Sequence[HistoryTurn] = ()
+    ) -> tuple[WolofReply, TranslationUsage]: ...
 
     async def to_wolof(
         self, text_fr: str, *, cache: bool = False
