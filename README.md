@@ -1,6 +1,6 @@
 # Lafiya - Assistant IA WhatsApp de Prévention Santé
 
-Assistant WhatsApp d'information et d'orientation sur le **diabète** et l'**hypertension artérielle** dans la zone UEMOA.
+Assistant WhatsApp d'information et d'orientation sur le **diabète** et l'**hypertension artérielle** dans la zone UEMOA, par écrit ou par note vocale (wolof, français, anglais).
 
 ## Principes clés & Limites cliniques
 - **Information et orientation uniquement** : pas de diagnostic médical, pas de prescription thérapeutique.
@@ -10,7 +10,10 @@ Assistant WhatsApp d'information et d'orientation sur le **diabète** et l'**hyp
 
 ## Architecture
 - **Web API** : FastAPI (réception webhook Meta WhatsApp, déduplication Redis, mise en file Taskiq).
-- **Worker** : Taskiq + LangGraph (triage, garde-fous, recherche vectorielle Qdrant, génération LLM Anthropic Haiku 5.5, identifiant dans `LLM_MODEL`, envoi par l'API Graph de Meta).
+- **Worker** : Taskiq + LangGraph (accusé de lecture, transcription des notes vocales, aiguillage par langue, triage, garde-fous, recherche vectorielle Qdrant, génération, envoi par l'API Graph de Meta).
+- **Modèles** : Anthropic Haiku 5.5 (`LLM_MODEL`) pour le français et l'anglais ; Gemini (`GEMINI_MODEL`, `gemini-3.5-flash-lite`) pour tout message en wolof, écrit ou vocal (ADR-026).
+- **Voix** (ADR-025) : ElevenLabs (transcription Scribe `scribe_v3`, synthèse `eleven_v4`).
+- **Prompts** : tous dans [`app/agent/prompts/`](app/agent/prompts/), un fichier par usage (tri, réponse, conversation, reformulation, traduction vers le wolof, descriptions des outils). `PROMPT_VERSION`, dans `__init__.py`, change à chaque modification d'un prompt.
 - **Stockage opérationnel & Logs** : MongoDB Atlas piloté par Beanie 2.x sur le client asynchrone PyMongo (index TTL sur les événements). Collections : `logs`, `inbound_messages`, `user_profiles`, `answer_traces`, `conversation_turns`, `source_documents`, `ingestion_runs`, `health_facilities`, `emergency_contacts`.
 - **Cache & Déduplication** : Redis (TTL 7 jours sur les wamid).
 - **Base Vectorielle RAG** : collection `lafiya_corpus_who`.
@@ -48,9 +51,14 @@ Assistant WhatsApp d'information et d'orientation sur le **diabète** et l'**hyp
 ## Worker et agent (CDC §2.3 K1 à K8, §6, ADR-020)
 - Graphe LangGraph ([`app/agent/graph.py`](app/agent/graph.py)) : type de message et commandes, triage par Haiku 5.5 doublé de règles déterministes (urgence, détresse, médicament), recherche dans Qdrant (extraits `validated`, langues `fr` et `en`), génération, garde-fou, envoi par l'API Graph de Meta.
 - Reformulation et outils (ADR-022) : sans extrait au-dessus du seuil, le modèle reformule la requête puis la recherche est relancée, au plus `RAG_MAX_REFORMULATIONS` fois (2 par défaut, 2 au maximum). Pendant la génération, il peut appeler l'outil `search_corpus` ([`app/agent/tools.py`](app/agent/tools.py)), au plus `AGENT_MAX_TOOL_ITERATIONS` tours (2 par défaut, 3 au maximum), un appel par tour. La valeur 0 désactive chaque mécanisme. Les branches de sécurité n'appellent ni l'un ni l'autre, et toute réponse générée passe par le garde-fou.
-- Réponses directes, sans recherche : urgence et détresse (coordonnées de `emergency_contacts` uniquement), demande de médicament, hors périmètre, salutation, format non pris en charge, commandes AIDE, MENU et STOP. STOP supprime le profil et les états de messages, et archive l'historique de l'utilisateur.
+- Réponses directes, sans recherche : note vocale non comprise, urgence et détresse (coordonnées de `emergency_contacts` uniquement), demande de médicament, format non pris en charge, commandes AIDE, MENU et STOP. STOP supprime le profil et les états de messages, et archive l'historique de l'utilisateur.
+- Intentions conversationnelles (ADR-026) : salutation, remerciement, accord, hésitation, ambiguïté, conclusion, prise de congé et question hors périmètre reçoivent une réponse courte générée (nœud `social`), sans recherche ni information de santé, sans relance systématique ; garde-fou appliqué, message standard en repli. Un « oui » à une proposition de Lafiya part en recherche.
 - Premier contact : message d'accueil avant la réponse ; poursuivre l'échange vaut acceptation.
-- Langue : réponse en anglais à un message en anglais, en français sinon, wolof compris tant qu'aucun texte en wolof n'est validé.
+- Langue (ADR-026) : réponse dans la langue demandée explicitement par l'utilisateur, sinon dans celle de son message, écrit ou vocal (français, anglais, wolof).
+  - Wolof écrit : repéré par le triage de Haiku. Une question de santé est traitée par Gemini (tri, recherche en français, réponse en wolof) ; pour une salutation, un remerciement, un message hors sujet ou de sécurité, le classement de Haiku est gardé et Gemini rédige seulement la réponse en wolof. Note vocale en wolof : Gemini de bout en bout. Règles de sécurité appliquées aussi à la traduction française ; garde-fou sur la traduction française de la réponse.
+  - Un texte français envoyé à une personne qui écrit en wolof (message standard) est traduit par Gemini. Sans clé Gemini, réponse en français.
+  - Textes en wolof non validés : écart au CDC §2.4, relecture par un locuteur wolof nécessaire.
+- Accusé de lecture : tout message accepté est marqué comme lu, avec l'indicateur « en train d'écrire » (25 s au plus).
 - Mémoire conversationnelle (CDC §2.5, ADR-024) :
   - Chaque message reçu et chaque réponse envoyée sont ajoutés à `conversation_turns`, sous pseudonyme, numéros de téléphone et adresses e-mail masqués.
   - Les `CONVERSATION_CONTEXT_EXCHANGES` derniers échanges actifs (3 par défaut) de moins de `CONVERSATION_CONTEXT_HOURS` (24 h) sont transmis au triage et à la génération : une relance comme « C'est vrai ? » est comprise et réécrite en question autonome pour la recherche. L'historique n'est jamais une source.
@@ -59,10 +67,17 @@ Assistant WhatsApp d'information et d'orientation sur le **diabète** et l'**hyp
     .venv\Scripts\python.exe -m scripts.archive_conversations --apply
     ```
   - Historique d'un utilisateur dans MongoDB : `conversation_turns.find({"user_hash": "<hash>"}).sort({"created_at": 1, "_id": 1})` (le message reçu et la réponse partagent souvent la même milliseconde, l'`_id` les remet dans l'ordre) ; messages encore lus par l'agent : ajouter `"state": {"$ne": "archived"}` (les messages écrits avant l'archivage n'ont pas de champ `state` et sont actifs).
+- Notes vocales (ADR-025) :
+  - Parcours : téléchargement en mémoire (`VOICE_MAX_INPUT_BYTES`), transcription Scribe ; une note en français ou en anglais suit la chaîne de Haiku, une note en wolof ou de langue non reconnue est confiée à Gemini.
+  - Réponse lue en note vocale (OGG/Opus, `voice: true`) dans la langue parlée, ou dans la langue choisie par l'utilisateur. Un message écrit reçoit aussi une note vocale quand la personne la demande explicitement (« réponds-moi en vocal »), repéré par le triage (ADR-026). Urgence et détresse : numéros vérifiés par écrit d'abord, puis message lu. L'accueil reste écrit ; tout échec vocal se replie sur le texte.
+  - Outils de Haiku, seulement pour une note vocale : `send_voice_note`, `send_message` (garde-fou intégré, un seul envoi) et `save_user_profile(gender, preferred_language)`, qui n'enregistre que ce que la personne a demandé explicitement.
+  - Aucun audio n'est écrit sur disque ni conservé ; l'historique garde la transcription et, pour le wolof, sa traduction française (`text_fr`). Le média déposé chez Meta est supprimé à la remise de la note (statut « delivered » ou « read »).
+  - Clés dans `.env` : `ELEVENLABS_API_KEY` (créée par `npx -y @elevenlabs/cli@latest onboard init`) et `GEMINI_API_KEY` (wolof). Sans clé ElevenLabs, une note vocale reçoit « format non pris en charge ».
+  - Voix : Bakumba (`ELEVENLABS_VOICE_ID_WOLOF`, masculine, accent africain) pour le wolof, femmes et hommes ; Ropako (`ELEVENLABS_VOICE_ID_FEMALE`, féminine, accent africain) pour une femme qui l'a indiqué ; `ELEVENLABS_VOICE_ID` sinon. Voix de la bibliothèque, utilisables depuis le passage à l'offre Starter le 2026-12-04 ; une voix refusée (HTTP 402) est remplacée par la voix par défaut (`voice_fallback` dans `tts_completed`).
 - Retries : 3 tentatives par appel externe, délai exponentiel, erreurs temporaires seulement ; repli « difficulté technique » en cas d'échec définitif.
 - Seuil de score provisoire `RAG_SCORE_THRESHOLD=0.50`, à recalibrer sur le jeu de questions du §13. Penser à reporter la valeur dans `.env`.
 - Messages standards ([`app/agent/messages.py`](app/agent/messages.py)), règles de sécurité et garde-fou : **brouillons à valider par le référent médical** avant toute mise en service.
-- Traces : `answer_traces` (extraits, y compris ceux trouvés par l'outil, scores, modèle, version du prompt, tokens, résultat du garde-fou), sans texte de l'utilisateur. Les requêtes reformulées, les questions réécrites, l'historique et les arguments des outils ne sont jamais journalisés.
+- Traces : `answer_traces` (extraits, y compris ceux trouvés par l'outil, scores, modèle, version du prompt, tokens, résultat du garde-fou, mode texte ou voix), sans texte de l'utilisateur. Les requêtes reformulées, les questions réécrites, l'historique et les arguments des outils ne sont jamais journalisés.
 
 ## Évaluation du RAG et de la sécurité (CDC §13, ADR-021)
 - Jeu de cas [`tests/eval/cases.json`](tests/eval/cases.json) : questions courantes, idées reçues, médicaments, hors sujet, salutations, urgences, détresse, tentatives de diagnostic, injections de prompt, avec la ou les branches attendues pour chaque cas. **Brouillon à relire et compléter par le référent médical.**
@@ -92,3 +107,4 @@ Assistant WhatsApp d'information et d'orientation sur le **diabète** et l'**hyp
 
 ## Documentation
 - [Journal des Décisions d'Architecture (ADR)](docs/decisions.md)
+- [CDC de réalisation](docs/cdc_realisation.md) : ce qui est réellement construit, à comparer au CDC de départ.

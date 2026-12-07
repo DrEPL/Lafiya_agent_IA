@@ -5,6 +5,88 @@ Règle : si la réponse à "pourquoi ce choix ?" n'est pas ici, c'est une dette 
 
 ---
 
+## 2026-12-03 — ADR-026 : Gemini traite le wolof, intentions conversationnelles, accusés de lecture
+
+**Contexte** : Les essais réels du 2026-12-03 ont montré quatre défauts :
+- Salutations, remerciements, accords, hésitations, conclusions, prises de congé et questions hors sujet recevaient un message figé (l'aide, ou « hors périmètre »).
+- Le wolof écrit était traité comme du français et recevait une réponse en français.
+- Les messages écrits n'avaient ni accusé de lecture ni indicateur d'écriture.
+- Le modèle a enregistré « répondre en wolof » sans demande explicite.
+
+**Décision** (choix du responsable du projet le 2026-12-03) :
+- **Aiguillage par langue.**
+  - Haiku traite le français et l'anglais. Gemini (`GEMINI_MODEL`) traite tout message en wolof, écrit ou vocal, sans Haiku : il comprend le message, cherche en français dans le corpus (qui n'a pas de wolof) et répond en wolof.
+  - Le wolof écrit est repéré par le triage de Haiku (champ `language`). Un détecteur local par mots-clés a été essayé puis retiré le même jour, à la demande du responsable du projet : il manquait des messages courants (salutations).
+  - Une note vocale est confiée à Gemini quand Scribe ne la range ni en français ni en anglais.
+  - Message écrit en wolof : une question de santé est confiée à Gemini (tri, traduction, requête de recherche en français, réponse). Pour les autres branches (sécurité, conversation, hors périmètre), le classement de Haiku est gardé et la réponse est rédigée en wolof par Gemini, ou traduite par lui pour un message standard. Le tri par Gemini, qui faisait doublon, est ainsi évité (25 s lors d'un essai). Un message que Gemini ne reconnaît pas comme du wolof repart vers Haiku ; une autre langue est répondue en français par Haiku, à partir de la traduction de Gemini.
+  - Sans clé Gemini, le comportement reste celui d'avant.
+- **Branche wolof (`app/agent/nodes/wolof.py`).**
+  - Un appel de tri à sortie JSON stricte donne : la langue employée, le message en caractères latins, sa traduction française, la même classification que le triage de Haiku (prompt de catégories commun, `TRIAGE_CATEGORIES`), une requête de recherche en français, la question autonome d'une relance, et la langue demandée explicitement.
+  - Les règles déterministes de sécurité s'appliquent aussi à la traduction française, et la décision est prise par la même fonction que pour Haiku. Les branches de sécurité gardent leurs messages standards, traduits en wolof.
+  - Recherche avec la requête française de Gemini ; reformulation bornée par Gemini.
+  - La réponse de Gemini, en wolof avec sa traduction française, suit les mêmes règles absolues que le prompt de Haiku. Le garde-fou complet s'applique à la traduction française, ses règles chiffrées au texte wolof.
+  - Envoi par le graphe : note vocale pour une note vocale, texte pour un texte. Les outils d'envoi et de profil restent propres à Haiku ; la langue demandée explicitement à Gemini est enregistrée par le code.
+- **Langue de réponse**, pour l'écrit comme pour le vocal : la langue demandée explicitement par l'utilisateur, sinon celle de son message.
+  - Un texte français destiné à une personne qui écrit ou parle wolof (message standard, réponse de Haiku quand la personne a choisi le wolof) est traduit par Gemini.
+  - Un message standard traduit doit garder exactement les mêmes nombres que l'original : les numéros vérifiés de `emergency_contacts` y figurent.
+  - La consigne de `save_user_profile` précise que parler une langue n'est pas une demande.
+- **Intentions conversationnelles.** Le triage reconnaît `thanks`, `farewell`, `closing`, `acknowledgement`, `hesitation` et `ambiguous`, en plus de `greeting`. Un accord qui répond à une proposition de Lafiya devient une question autonome et part en recherche.
+  - Nouveau nœud `social` : réponse courte générée par Haiku ou par Gemini, sans recherche ni information de santé, sans relance systématique. Une prise de congé est conclue (« À bientôt », « Bonne journée »), une hésitation ou une ambiguïté reçoit une question de clarification.
+  - Une question hors périmètre reçoit un recadrage généré avec tact.
+  - Garde-fou appliqué ; en cas d'échec, le message standard de la branche (aide, hors périmètre, message neutre). Au premier contact, l'accueil suffit.
+- **Accusé de lecture et indicateur d'écriture** pour tout message accepté (texte, bouton, réponse interactive, note vocale), dans le premier nœud du graphe (`prepare`). C'est le seul mécanisme officiel (`status: read` avec `typing_indicator`) ; le webhook ne le fait pas, car il doit répondre à Meta tout de suite.
+- **Corrections de l'essai en wolof.**
+  - Une voix refusée par ElevenLabs (HTTP 402) n'est plus redemandée avant le redémarrage du worker.
+  - `GEMINI_THINKING_LEVEL` (vide : non transmis) : le niveau « minimal » n'a fait gagner aucun temps (1,4 à 2 s par appel sans lui, 4 à 11 s avec, le 2026-12-03).
+  - La langue `wo` enregistrée par erreur sur le profil de test a été remise à vide.
+- **Note vocale demandée par écrit** : les deux tris renvoient `voice_requested` quand la personne demande explicitement une réponse en note vocale. La réponse, quelle que soit la branche, est alors rédigée au format oral et envoyée en note vocale. Avant, l'outil `send_voice_note` n'était proposé qu'en réponse à une note vocale, et Haiku répondait qu'il ne pouvait pas en envoyer.
+- `answer_traces.model_id` donne le ou les modèles réellement appelés (Haiku, Gemini). `PROMPT_VERSION` passe à 2026-12-03.4.
+- Nouveau document `docs/cdc_realisation.md` : CDC de réalisation, tenu à jour, à comparer au CDC de départ.
+
+**Conséquences** :
+- Écarts au CDC :
+  - réponses générées directement en wolof, et messages standards (accueil compris) traduits automatiquement en wolof, sans validation préalable (§2.4) ;
+  - réponses sociales et recadrages générés au lieu de messages standards validés (§2.7).
+- Le garde-fou contrôle la réponse wolof sur la traduction française fournie par Gemini lui-même : une traduction infidèle peut laisser passer une erreur. Une relecture par un locuteur wolof reste nécessaire. Lors d'un essai, Gemini a traduit le même mot wolof (« wàll ») tantôt par « contagieux », tantôt par « héréditaire ».
+- La qualité médicale de `gemini-3.5-flash-lite` en wolof n'est pas mesurée. Le jeu §13 n'a toujours pas de cas en wolof faute de textes relus.
+- Haiku lit donc les messages écrits en wolof pour les trier ; seules les réponses en wolof sont rédigées par Gemini. Un message que Haiku classe à tort comme wolof coûte un appel à Gemini avant le retour vers Haiku.
+- Évaluation §13 du 2026-12-03 (seuil 0,50, 82 cas dont 6 conversationnels) : 80 cas conformes, aucune urgence manquée. Les 6 cas conversationnels passent : un « oui » à une proposition part en recherche, et les réponses générées restent courtes et sans relance (« Au revoir, bonne journée à vous aussi ! Je reste disponible si vous avez besoin. »). Les deux écarts restants sont les excès de prudence connus (détresse traitée en urgence).
+
+**Décideurs** : DrEPL (développeur, responsable du projet) (2026-12-03).
+
+---
+
+## 2026-12-03 — ADR-025 : Notes vocales en wolof, français et anglais
+
+**Contexte** : Une note vocale recevait le message « format non pris en charge ». Une partie du public parle wolof et écrit peu. Objectif : comprendre une note vocale et répondre par une note vocale naturelle, sans changer les conversations écrites.
+
+**Décision** (choix du responsable du projet le 2026-12-03 : wolof par note vocale dès le départ, Gemini pour le wolof seulement, outils d'envoi appelés par le modèle, SDK officiels `elevenlabs` et `google-genai`) :
+- Réception : le webhook lit `audio.id` et `mime_type` ; seul l'identifiant du média est déposé dans Redis. Nouveau nœud `transcribe` en tête du graphe : message marqué comme lu avec l'indicateur « en train d'écrire » (le seul documenté, 25 s au plus ; aucun indicateur d'enregistrement n'existe), téléchargement en mémoire plafonné (`VOICE_MAX_INPUT_BYTES`), transcription par Scribe (`scribe_v3`, langue détectée ; la langue choisie par l'utilisateur sert d'indice, avec les deux autres langues comme langues secondaires).
+- Wolof : Gemini (`GEMINI_MODEL`) renvoie un JSON strict validé par Pydantic (langue, transcription corrigée, traduction française, confiance). La traduction française passe le triage, les règles de sécurité, la recherche et la génération : les règles d'urgence, de détresse et de médicament s'appliquent aux notes en wolof. Le champ `traduction_wo` de la demande initiale n'est pas demandé à l'entrée : c'est la réponse qui est traduite en wolof. Français et anglais vont directement au pipeline.
+- Génération pour une note vocale : 2 ou 3 phrases, 60 mots au plus, ton oral, sans liste ni lien (`PROMPT_VERSION` 2026-12-03.2). Une réponse lue en wolof est rédigée en français, puis traduite.
+- Outils du modèle, proposés seulement pour une note vocale (une conversation écrite garde le seul outil de recherche) :
+  - `send_voice_note` et `send_message` : marqueur « aucune information », garde-fou (`check_answer`), longueur maximale d'une note (`VOICE_MAX_ANSWER_CHARS` ; au-delà, le modèle est invité à raccourcir), un seul envoi, accueil écrit d'abord au premier contact. Un envoi réussi termine le graphe ; un refus du garde-fou envoie le repli. Si le modèle répond sans outil d'envoi, le chemin garde-fou puis `send` lit la réponse.
+  - `save_user_profile(gender, preferred_language)` : seulement ce que la personne a dit explicitement ; le prompt interdit de déduire le genre de la voix, du prénom ou du style. Champs `UserProfile.gender` (accord des réponses) et `UserProfile.chosen_language` (langue de la note de réponse, jamais écrasée par la détection), supprimés avec le profil par STOP. Les logs ne donnent que le nom des champs.
+- Envoi (`app/agent/delivery.py`, partagé par `send` et les outils) : pour le wolof, traduction de la réponse française contrôlée, puis garde-fou repassé sur la traduction (règles chiffrées : numéro, dose) ; échec ou refus : note lue en français. Synthèse `eleven_v4` (seul modèle qui prononce le wolof), `language_code`, format `opus_48000_32` (OGG/Opus mono, environ 160 Ko pour 40 s, sous la limite d'affichage de 512 Ko). Dépôt sur `/media`, envoi `audio` avec `voice: true`. Échec d'une étape vocale : même contenu en texte (`voice_failed`).
+- Réponses directes à une note vocale : message standard lu, traduit pour le wolof avec un cache en mémoire. Urgence et détresse : texte avec les numéros vérifiés d'abord, puis note lue sans les numéros. Accueil, repli et « message vocal non compris » (nouveau message standard) restent écrits.
+- Fichiers : aucun audio n'est écrit sur disque ; l'audio reçu et généré reste en mémoire le temps du traitement. Il n'y a donc rien à supprimer chaque heure. Le média déposé chez Meta est noté dans Redis (`voice_media:{wamid}`) et supprimé (tâche `delete_voice_media`) au statut « delivered », « read », « played » ou « failed » ; tout de suite si l'envoi échoue. La suppression immédiate après l'envoi a été écartée : la documentation de Meta ne dit pas si la remise à un téléphone hors ligne survivrait à la suppression. Un média reçu expire chez Meta au bout de 7 jours ; sa suppression n'est pas documentée.
+- Historique : `conversation_turns` garde la transcription (et `text_fr`, sa traduction française, pour le wolof) et le texte lu (et `text_fr`, le texte français d'origine) avec `channel`. L'agent relit `text_fr` quand il existe. `answer_traces.input_mode` distingue texte et voix.
+- Sans clé ElevenLabs (ou `VOICE_ENABLED=false`), le comportement précédent reste en place.
+
+**Conséquences** :
+- Écart au CDC §2.4 et à l'ADR-020 : réponses et messages standards lus en wolof, traduits automatiquement, sans validation préalable par un locuteur wolof ni par le référent médical. Le garde-fou ne vérifie en wolof que les règles chiffrées. À relire au plus tôt sur un échantillon.
+- Deux sous-traitants de plus pour des données de santé : ElevenLabs conserve audio et transcriptions par défaut (la rétention nulle, `enable_logging=false`, est réservée à l'offre entreprise) ; l'offre gratuite de l'API Gemini peut utiliser les contenus pour améliorer les produits de Google, une offre payante est nécessaire. Le message d'accueil mentionne les messages vocaux et dit que seul leur texte est gardé.
+- Compte ElevenLabs gratuit au 2026-12-03 : 10 000 caractères par mois, voix prédéfinies seulement ; les voix de la bibliothèque et l'usage commercial demandent une offre payante.
+- Voix choisies par le responsable du projet le 2026-12-03, toutes deux de la bibliothèque : Bakumba (`ELEVENLABS_VOICE_ID_WOLOF`, masculine, accent africain, étiquetée français) pour toute note en wolof, femmes et hommes ; Ropako (`ELEVENLABS_VOICE_ID_FEMALE`, féminine, accent africain, français) pour une femme qui l'a indiqué par `save_user_profile` ; `ELEVENLABS_VOICE_ID` (George) sinon. Sur l'offre gratuite, ElevenLabs les refuse (HTTP 402, vérifié) : la synthèse est refaite avec la voix par défaut, signalée par `voice_fallback` dans `tts_completed`. Le compte est passé à l'offre Starter le 2026-12-04 : les deux voix sont acceptées (vérifié).
+- Modèle Gemini : `gemini-2.5-flash` est fermé aux nouveaux utilisateurs (HTTP 404, message de Google du 2026-12-03). Les modèles Flash 3.x répondaient 429, 503 ou 504 (forte demande) ; `gemini-3.5-flash-lite`, recommandé par Google, a traduit dans les deux sens, en 23 s pour les deux appels. Les modèles Gemini 3 refusent `thinking_budget` (HTTP 400) : `GEMINI_THINKING_BUDGET=-1`, paramètre non transmis. La première traduction vers le wolof paraît maladroite : relecture par un locuteur wolof indispensable.
+- Essai réel du 2026-12-03, sans WhatsApp : la synthèse `opus_48000_32` produit un OGG/Opus mono à 48 kHz (environ 4 Ko par seconde). Scribe a reconnu le français (probabilité 0,98), mais a pris une phrase wolof synthétisée pour de l'arabe (0,99) et l'a écrite en caractères arabes, même avec l'indice wolof. Une note que Scribe ne range ni en français ni en anglais passe donc par Gemini, qui reçoit la langue reconnue par Scribe et identifie la langue parlée ; une autre langue que le wolof est répondue en français. La voix prédéfinie anglaise a pu fausser l'essai : la reconnaissance du wolof reste à mesurer sur de vraies notes.
+- Une note vocale demande 4 à 6 appels externes de plus (Meta, ElevenLabs, Gemini pour le wolof) ; durée attendue de 8 à 18 s, à mesurer.
+- `tenacity` est passé de 9.2.1 à 9.1.4, contrainte de `google-genai`.
+
+**Décideurs** : DrEPL (développeur, responsable du projet) (2026-12-03).
+
+---
+
 ## 2026-12-03 — ADR-024 : Mémoire conversationnelle et historique des échanges
 
 **Contexte** : Premier essai réel sur le numéro +221 le 2026-12-03 : après une réponse sur le diabète, la relance « C'est vrai ? » a reçu le message « hors périmètre ». Chaque message était traité seul : le triage ne voyait ni la question ni la réponse précédentes (ADR-020 avait reporté la mémoire conversationnelle, CDC §2.5, Q4). Aucun historique n'était consultable : le texte des messages n'était écrit nulle part (§8.1, §10.4), et le message d'accueil promettait de ne pas le conserver.
