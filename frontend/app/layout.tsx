@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { Suspense } from "react";
 
 import { QueryProvider } from "@/components/query-provider";
 import { SessionBar } from "@/components/session-bar";
@@ -16,7 +17,10 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
     <html lang="fr" className="h-full antialiased">
       <body className="flex min-h-full flex-col">
         <QueryProvider>
-          <SessionBar />
+          {/* Le bandeau lit le chemin (usePathname) : sous Suspense pour les routes dynamiques */}
+          <Suspense fallback={null}>
+            <SessionBar />
+          </Suspense>
           {children}
         </QueryProvider>
       </body>

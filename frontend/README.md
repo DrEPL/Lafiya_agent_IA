@@ -18,6 +18,8 @@ Node 22 ou plus, npm.
 - `proxy.ts` : renvoie vers `/login` une page demandée sans cookie de session ; l'API reste seule juge de l'accès.
 - `app/login` : connexion par clé d'accès ; retour à la page demandée (paramètre `next`, limité aux chemins internes).
 - `app/documents` : liste des documents dans l'ordre de relecture donné par l'API, compteurs par statut, filtres portés par l'URL (`status`, `language`, `kind`, `q`), alertes « à relire par le référent », « contenu modifié » et « recopie Qdrant en échec ». L'accueil `/` y renvoie.
+- `app/documents/[id]` : fiche d'un document (informations, lien vers la source, historique du plus récent au plus ancien, extraits par pages de 20 à cocher pour les citer). Les extraits sont numérotés à partir de 1 ; l'API les compte à partir de 0.
+- `lib/queries.ts` : requêtes TanStack Query et leurs clés.
 - `lib/labels.ts` : libellés français et format des dates (une date sans fuseau, venue de MongoDB, est lue en UTC).
 
 ## Démarrage en développement
@@ -31,6 +33,8 @@ Node 22 ou plus, npm.
    npm run dev
    ```
 3. Pour une autre adresse d'API, copier `.env.example` en `.env.local` et changer `REVIEW_API_URL`. La réécriture est figée par `next build` : rebâtir après un changement.
+
+Avec Cache Components (Next.js 16), un composant client qui lit l'URL (`useParams`, `useSearchParams`, `usePathname`) doit être placé sous `Suspense`, sans quoi `next build` échoue sur les routes dynamiques. Les tests Vitest ne le voient pas : lancer `npm run build`.
 
 ## Contrôles
 
