@@ -23,7 +23,7 @@ Ce document décrit ce qui est réellement construit, pour le comparer au cahier
 | Commandes AIDE, MENU, STOP | Réalisé ; STOP archive l'historique | ADR-020, ADR-024 |
 | Accusé de lecture et indicateur d'écriture | Réalisé | ADR-025, ADR-026 |
 | Orientation vers des structures de santé (`health_facilities`) | Non réalisé : collection prévue, vide, aucun outil | CDC Q7, Q8 |
-| Interface de validation des documents du corpus | En cours : API complète faite (historique, reprise des statuts, recopie dans Qdrant, connexion, documents, extraits, décisions) ; front Next.js : connexion, liste et fiche des documents faites, décision à venir | ADR-027 |
+| Interface de validation des documents du corpus | Réalisé, pas encore en service : API (historique, reprise des statuts, recopie dans Qdrant, connexion, documents, extraits, décisions) et front Next.js (connexion, liste, fiche, décision) | ADR-027 |
 | Autre interface d'administration | Non réalisé : scripts en ligne de commande | — |
 
 ## 2. Architecture
@@ -151,7 +151,6 @@ Ce document décrit ce qui est réellement construit, pour le comparer au cahier
 - Interface de validation du corpus (ADR-027) :
   - lancer une fois `scripts.backfill_review_history --apply` sur le cluster Atlas ;
   - créer les comptes des validateurs (`scripts.reviewers add`) ;
-  - panneau de décision du front Next.js ;
   - en production, un proxy devant Next.js doit ajouter l'adresse du client en fin de `X-Forwarded-For` (l'API lit la dernière), sans quoi la limite de tentatives de connexion est commune à tous les validateurs ;
   - hébergement du front (Node) à choisir.
 - Relecture du wolof par un locuteur : réponses de Gemini, messages standards traduits, accueil.

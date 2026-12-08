@@ -19,7 +19,9 @@ Node 22 ou plus, npm.
 - `app/login` : connexion par clé d'accès ; retour à la page demandée (paramètre `next`, limité aux chemins internes).
 - `app/documents` : liste des documents dans l'ordre de relecture donné par l'API, compteurs par statut, filtres portés par l'URL (`status`, `language`, `kind`, `q`), alertes « à relire par le référent », « contenu modifié » et « recopie Qdrant en échec ». L'accueil `/` y renvoie.
 - `app/documents/[id]` : fiche d'un document (informations, lien vers la source, historique du plus récent au plus ancien, extraits par pages de 20 à cocher pour les citer). Les extraits sont numérotés à partir de 1 ; l'API les compte à partir de 0.
-- `lib/queries.ts` : requêtes TanStack Query et leurs clés.
+- Décision sur la fiche (`components/decision-panel.tsx`) : Valider, Demander une correction, Rejeter, avec confirmation qui rappelle l'effet sur les réponses de Lafiya ; commentaire obligatoire pour un rejet ou une correction ; « Commenter sans décider » ; extraits cochés joints. La décision porte le `document_hash` lu : si le contenu a changé, l'API répond 409 et le panneau propose de recharger. Ensuite, la fiche et la liste se mettent à jour et un lien mène au document suivant à relire.
+- `components/sync-alert.tsx` : alerte quand la recopie du statut dans Qdrant a échoué, avec « Réessayer ».
+- `lib/queries.ts` : requêtes et mutations TanStack Query, et leurs clés.
 - `lib/labels.ts` : libellés français et format des dates (une date sans fuseau, venue de MongoDB, est lue en UTC).
 
 ## Démarrage en développement

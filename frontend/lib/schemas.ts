@@ -107,6 +107,28 @@ export const LoginForm = z.object({
 });
 export type LoginForm = z.infer<typeof LoginForm>;
 
+// Un rejet ou une demande de correction doit dire pourquoi (règle de l'API)
+export const COMMENT_REQUIRED: readonly DecisionAction[] = ["rejected", "changes_requested"];
+
+export const DecisionForm = z
+  .object({
+    action: DecisionAction,
+    comment: z.string().trim().max(MAX_COMMENT_LENGTH, "Commentaire trop long."),
+  })
+  .refine((form) => !COMMENT_REQUIRED.includes(form.action) || form.comment.length > 0, {
+    message: "Un commentaire est obligatoire pour un rejet ou une demande de correction.",
+    path: ["comment"],
+  });
+export type DecisionForm = z.infer<typeof DecisionForm>;
+
+export const CommentForm = z.object({
+  comment: z
+    .string()
+    .trim()
+    .min(1, "Le commentaire est vide.")
+    .max(MAX_COMMENT_LENGTH, "Commentaire trop long."),
+});
+
 export interface DocumentFilters {
   status?: ValidationStatus;
   language?: string;

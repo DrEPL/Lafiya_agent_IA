@@ -5,9 +5,11 @@ import { useParams } from "next/navigation";
 import { useState, type ReactNode } from "react";
 
 import { ChunkList } from "@/components/chunk-list";
+import { DecisionPanel } from "@/components/decision-panel";
 import { DocumentAlerts } from "@/components/document-table";
 import { ReviewHistory } from "@/components/review-history";
 import { StatusBadge } from "@/components/status-badge";
+import { SyncAlert } from "@/components/sync-alert";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { apiErrorMessage } from "@/lib/api";
 import {
@@ -92,7 +94,7 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-/** Fiche d'un document : informations, extraits et historique. */
+/** Fiche d'un document : informations, décision, historique et extraits. */
 export function DocumentView() {
   const { id } = useParams<{ id: string }>();
   const document = useDocument(id);
@@ -144,7 +146,11 @@ export function DocumentView() {
           <DocumentAlerts document={data} />
         </div>
       </header>
+      <SyncAlert document={data} />
       <Metadata document={data} />
+      <Section title="Décision">
+        <DecisionPanel document={data} selected={selected} onDone={() => setSelected([])} />
+      </Section>
       <Section title="Historique">
         <ReviewHistory entries={data.history} />
       </Section>
