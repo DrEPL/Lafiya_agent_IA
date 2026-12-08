@@ -2,7 +2,7 @@
 
 Ce document décrit ce qui est réellement construit, pour le comparer au cahier des charges de départ (CDC). Il est tenu à jour à chaque évolution. Le détail et la justification de chaque choix sont dans le [journal des décisions](decisions.md) (ADR).
 
-- **État au** : 2026-12-07 (ADR-001 à ADR-027).
+- **État au** : 2026-12-08 (ADR-001 à ADR-027).
 - **Statut** : prototype en test sur un numéro WhatsApp réel (+221), via un tunnel ngrok, sans mise en service.
 
 ---
@@ -100,7 +100,7 @@ Ce document décrit ce qui est réellement construit, pour le comparer au cahier
   - 11 fiches Web : OMS, OMS Afrique et IDF ;
   - 24 guides PDF de l'OMS : 8 en français, 16 en anglais.
 - **12 documents `rejected`** (ADR-010, ADR-015, ADR-017, ADR-023).
-- **Validation médicale** : la validation a été prononcée par le responsable du projet ; 10 documents restent à relire par le référent médical.
+- **Validation médicale** : la validation a été prononcée par le responsable du projet ; 10 documents restent à relire par le référent médical, désormais dans l'interface de validation (ADR-027).
 - **Statuts et historique** (ADR-027) :
   - statuts `pending`, `validated`, `rejected` et `changes_requested` ; seul `validated` sert au RAG ;
   - chaque décision et chaque remise en attente par l'ingestion sont tracées dans `document_reviews`, en ajout seul ;

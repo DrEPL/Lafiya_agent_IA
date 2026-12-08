@@ -10,11 +10,12 @@ Assistant WhatsApp d'information et d'orientation sur le **diabète** et l'**hyp
 
 ## Architecture
 - **Web API** : FastAPI (réception webhook Meta WhatsApp, déduplication Redis, mise en file Taskiq).
+- **Validation du corpus** (ADR-027) : une application FastAPI distincte (`app.review_main`) et un front Next.js 16 (`frontend/`) pour que le référent médical relise et valide les documents.
 - **Worker** : Taskiq + LangGraph (accusé de lecture, transcription des notes vocales, aiguillage par langue, triage, garde-fous, recherche vectorielle Qdrant, génération, envoi par l'API Graph de Meta).
 - **Modèles** : Anthropic Haiku 5.5 (`LLM_MODEL`) pour le français et l'anglais ; Gemini (`GEMINI_MODEL`, `gemini-3.5-flash-lite`) pour tout message en wolof, écrit ou vocal (ADR-026).
 - **Voix** (ADR-025) : ElevenLabs (transcription Scribe `scribe_v3`, synthèse `eleven_v4`).
 - **Prompts** : tous dans [`app/agent/prompts/`](app/agent/prompts/), un fichier par usage (tri, réponse, conversation, reformulation, traduction vers le wolof, descriptions des outils). `PROMPT_VERSION`, dans `__init__.py`, change à chaque modification d'un prompt.
-- **Stockage opérationnel & Logs** : MongoDB Atlas piloté par Beanie 2.x sur le client asynchrone PyMongo (index TTL sur les événements). Collections : `logs`, `inbound_messages`, `user_profiles`, `answer_traces`, `conversation_turns`, `source_documents`, `ingestion_runs`, `health_facilities`, `emergency_contacts`.
+- **Stockage opérationnel & Logs** : MongoDB Atlas piloté par Beanie 2.x sur le client asynchrone PyMongo (index TTL sur les événements). Collections : `logs`, `inbound_messages`, `user_profiles`, `answer_traces`, `conversation_turns`, `source_documents`, `document_reviews`, `reviewers`, `ingestion_runs`, `health_facilities`, `emergency_contacts`.
 - **Cache & Déduplication** : Redis (TTL 7 jours sur les wamid).
 - **Base Vectorielle RAG** : collection `lafiya_corpus_who`.
   - Production : Qdrant Cloud, embeddings Voyage AI `voyage-4` (1 024 dimensions). Anthropic ne fournit pas d'embeddings. Voir ADR-016.
@@ -48,6 +49,7 @@ Assistant WhatsApp d'information et d'orientation sur le **diabète** et l'**hyp
   ```powershell
   .venv\Scripts\python.exe -m pytest
   ```
+  Côté front, dans `frontend/` : `npm run typecheck`, `npm run lint`, `npm test` et `npm run build` (voir [`frontend/README.md`](frontend/README.md)).
 
 ## Webhook WhatsApp (CDC §5, ADR-019)
 - `GET /webhook` : vérification de l'abonnement par Meta (`hub.challenge` renvoyé si `hub.verify_token` vaut `WHATSAPP_VERIFY_TOKEN`).
@@ -56,19 +58,49 @@ Assistant WhatsApp d'information et d'orientation sur le **diabète** et l'**hyp
 - Événements plus anciens que `WEBHOOK_MAX_AGE_SECONDS` (7 jours) ignorés ; statuts et réactions journalisés sans mise en file.
 - Timeline d'un message dans MongoDB : `logs.find({"message_id": "<wamid>"})`. Les événements sont écrits par lots (buffer, CDC §9.4).
 
-## Validation du corpus (ADR-027, en cours)
+## Validation du corpus (ADR-027)
+
+Le référent médical relit chaque document du corpus et décide : valider, demander une correction ou rejeter. Seuls les documents validés servent aux réponses de Lafiya (CDC §7.6).
+
+### Procédure
+
+1. **Une seule fois, reprise des statuts posés à la main** (ADR-023) : chaque document `validated` ou `rejected` sans validateur est rattaché au responsable du projet, avec une entrée d'historique. Le statut ne change pas : les documents validés restent servis et apparaissent « à relire par le référent ». Sans `--apply`, le script compte seulement les documents concernés ; avec, il demande de retaper ce nombre :
+   ```powershell
+   .venv\Scripts\python.exe -m scripts.backfill_review_history --apply
+   ```
+2. **Créer un compte par validateur** (réservé au responsable du projet). La clé d'accès s'affiche une seule fois ; la remettre par un canal sûr, jamais par un ticket, un commit ou une conversation. Seul son SHA-256 est stocké :
+   ```powershell
+   .venv\Scripts\python.exe -m scripts.reviewers add --name "Nom affiché" --role medical_referent
+   ```
+   Rôles : `medical_referent` (référent médical) et `project_lead` (responsable du projet, dont les validations restent à relire par le référent). Autres commandes : `list`, `rotate --id <id>` (nouvelle clé), `disable --id <id>` (les sessions ouvertes sont refusées aussitôt).
+3. **Lancer l'API de validation et le front** (voir « Démarrage en développement ») : `app.review_main` sur le port 8001, que le tunnel du webhook n'expose pas, puis `npm run dev` ou `npm run build` et `npm start` dans `frontend/`.
+4. **Relire** : le validateur se connecte avec sa clé, ouvre la liste (documents à relire en tête), lit la fiche d'un document et ses extraits, coche les extraits à citer, puis valide, demande une correction ou rejette après confirmation. Un rejet ou une correction exige un commentaire ; « Commenter sans décider » ajoute une note sans changer le statut.
+5. **Effet immédiat** : la décision est enregistrée dans `source_documents` et `document_reviews`, puis recopiée sur les points Qdrant du document, sans réingestion. Un document validé sert aux réponses dès la requête suivante ; un document rejeté ou à corriger en sort aussitôt. Ses points restent dans Qdrant : une décision se renverse sans réingestion.
+6. **Si Qdrant n'a pas suivi** : la fiche affiche une alerte avec « Réessayer ». Chaque ingestion se termine aussi par une réconciliation de tous les statuts, qui se relance à la main après une panne :
+   ```powershell
+   .venv\Scripts\python.exe -m scripts.sync_statuses
+   ```
+7. **Contenu modifié par l'ingestion** : un document dont le texte change repasse en « en attente », avec une entrée « remis en attente par l'ingestion » dans son historique, et doit être relu. Une décision prise sur l'ancien texte est refusée (409) : le front propose de recharger.
+
+### Mise en production
+
+- Servir le front avec Node (`npm run build` puis `npm start`), avec `REVIEW_API_URL` pointant sur l'API de validation au moment du build.
+- Placer devant Next.js un proxy en HTTPS qui ajoute l'adresse du client en fin de `X-Forwarded-For` (avec nginx : `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`). Sans lui, la limite de 5 échecs de connexion en 15 minutes est commune à tous les validateurs.
+- Garder l'API de validation joignable par le seul front ; `ENVIRONMENT` différent de `development` rend le cookie de session `Secure`.
+
+### Fonctionnement
+
 - Application FastAPI distincte (`app.review_main:app`), sans broker ni webhook : MongoDB (`source_documents`, `document_reviews`, `reviewers`, `logs`), Redis et Qdrant. Le front Next.js ([`frontend/`](frontend/README.md)) l'atteint par une réécriture de `/api/review` (`REVIEW_API_URL`, lue au build).
-- Comptes des validateurs, réservés au responsable du projet. La clé d'accès s'affiche une seule fois ; seul son SHA-256 est stocké :
-  ```powershell
-  .venv\Scripts\python.exe -m scripts.reviewers add --name "Nom affiché" --role medical_referent
-  ```
-  Autres commandes : `list`, `rotate --id <id>` (nouvelle clé), `disable --id <id>` (sessions ouvertes refusées aussitôt). Rôles : `medical_referent`, `project_lead`.
 - Connexion :
   - `POST /api/review/auth/login` avec la clé ouvre une session dans Redis pendant 8 h ; le cookie de session est `HttpOnly`, `SameSite=Strict`, et `Secure` hors développement ;
   - toute requête qui modifie quelque chose exige l'en-tête `X-CSRF-Token`, copie du cookie `review_csrf` ;
-  - après 5 échecs en 15 minutes, une adresse est bloquée (429). L'adresse est la dernière de `X-Forwarded-For`, que doit ajouter le proxy placé devant Next.js en production ; sans proxy, la limite est commune à tous les validateurs.
-- Routes de connexion : `POST /api/review/auth/login`, `POST /api/review/auth/logout`, `GET /api/review/auth/me`.
-- Routes des documents (`/api/review/documents`) :
+  - après 5 échecs en 15 minutes, une adresse est bloquée (429). L'adresse est la dernière de `X-Forwarded-For`.
+- Journal : connexions, décisions et commentaires dans `logs` (source `review`), sans texte de document ni clé.
+
+### Routes de l'API
+
+- Connexion : `POST /api/review/auth/login`, `POST /api/review/auth/logout`, `GET /api/review/auth/me`.
+- Documents (`/api/review/documents`) :
   - `GET` : liste triée (en attente, correction demandée, validés à relire par le référent, puis les autres), compteurs par statut, filtres `status`, `language`, `kind` (`web` ou `pdf`) et `q` (titre) ;
   - `GET /{id}` : fiche et historique complet ; `GET /{id}/chunks?offset=&limit=` : extraits lus dans Qdrant dans l'ordre du texte, quel que soit leur statut (50 au plus par page, 503 si Qdrant ne répond pas) ;
   - `POST /{id}/decision` (`validated`, `rejected` ou `changes_requested`, avec le `document_hash` lu) : refusée en 409 si le contenu a changé, en 422 sans commentaire pour un rejet ou une correction. La décision est historisée puis recopiée aussitôt dans Qdrant ; `index_sync` dit si la recopie a réussi ;
@@ -133,16 +165,10 @@ Assistant WhatsApp d'information et d'orientation sur le **diabète** et l'**hyp
   - `pending` à la création ou quand le contenu change ; `validated`, `rejected` ou `changes_requested` (correction demandée) par un validateur (ADR-027).
   - Seuls les chunks `validated` sont interrogés.
   - MongoDB fait foi ; le statut est recopié sur les points Qdrant du document sans recalcul d'embedding, et `index_sync` dit si la recopie a réussi (ADR-027).
-  - Chaque ingestion se termine par une réconciliation de tous les statuts. Après une panne de Qdrant, la relancer à la main :
-    ```powershell
-    .venv\Scripts\python.exe -m scripts.sync_statuses
-    ```
+  - Chaque ingestion se termine par une réconciliation de tous les statuts (`scripts.sync_statuses`).
   - Chaque décision et chaque remise en attente par l'ingestion sont tracées dans `document_reviews`, en ajout seul (ADR-027).
   - État au 2026-12-02, sur le nouveau cluster Atlas : 35 documents `validated` par décision du responsable du projet, dont 10 encore à relire par le référent médical, et 12 `rejected` (ADR-023).
-- Reprise de ces statuts posés à la main (une fois, idempotent) : rattachement au responsable du projet et entrée d'historique, sans changer le statut. Sans `--apply`, le script compte seulement les documents concernés :
-  ```powershell
-  .venv\Scripts\python.exe -m scripts.backfill_review_history --apply
-  ```
+- Relecture et décisions par le référent : voir « Validation du corpus » ci-dessus.
 
 ## Documentation
 - [Journal des Décisions d'Architecture (ADR)](docs/decisions.md)

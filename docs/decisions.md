@@ -40,29 +40,50 @@ Règle : si la réponse à "pourquoi ce choix ?" n'est pas ici, c'est une dette 
   - stack : Next.js 16, Tailwind CSS v4, axios, TanStack Query, shadcn/ui, zod, Vitest et Testing Library ;
   - outillage et déploiement : npm, `next start`, avec une réécriture de `/api/review` vers FastAPI (une seule origine, pas de CORS) ;
   - le validateur lit les extraits de Qdrant et suit un lien vers la source ; les PDF locaux ne sont pas servis.
-- **Mise en œuvre en 10 commits.** Le premier ajoute le modèle de données, l'entrée `reset_by_ingestion` et le script de reprise ; le deuxième, la recopie des statuts dans Qdrant et la réconciliation ; le troisième, l'application de validation, les comptes (`scripts/reviewers.py`) et les sessions ; le quatrième, les routes des documents (liste, fiche, extraits, décision, commentaire, nouvelle recopie) ; le cinquième, le squelette du front ; le sixième, le client de l'API, la connexion et `proxy.ts` ; le septième, la liste des documents ; le huitième, la fiche d'un document (informations, historique, extraits) ; le neuvième, le panneau de décision.
-- **Précisions de mise en œuvre** (2026-12-07) :
-  - aucune variable d'environnement nouvelle : le port se choisit au lancement (8001 en développement), et le cookie est `Secure` dès que `ENVIRONMENT` n'est pas `development` ;
-  - la limite de tentatives compte par adresse : la dernière de `X-Forwarded-For`, ajoutée par le proxy placé devant Next.js, les précédentes venant du client et pouvant être inventées (correctif du 2026-12-07 : la première adresse était lue). C'est acceptable parce que l'API n'est joignable que par le front, et qu'une clé de 256 bits ne se devine pas ;
-  - le compte est relu à chaque requête, si bien qu'un compte désactivé perd ses sessions ouvertes ; Redis ne garde que l'empreinte de l'identifiant de session ;
-  - une décision identique au statut en place est acceptée : c'est ainsi que le référent valide un document validé par le responsable du projet ;
-  - les extraits d'un document sont lus en entier dans Qdrant puis triés par `chunk_index`, qui n'a pas d'index de tri ; un document compte au plus quelques centaines d'extraits ;
-  - le type (fiche Web ou PDF) se déduit de l'URL source, `source_documents` ne le stockant pas ;
-  - front créé par `create-next-app` 16.5.1. Tailwind passe par `@tailwindcss/turbopack`, réglage par défaut de cette version, au lieu de `@tailwindcss/postcss` ;
-  - shadcn/ui (base Radix, style nova) ajoute `radix-ui`, `lucide-react`, `class-variance-authority`, `tw-animate-css` et `shadcn`, dont la feuille de style est importée. Il ajoute aussi `cn`, qui remplace `clsx` et `tailwind-merge` : même dépôt (shadcn-ui/cn) et même mainteneur que shadcn, sans script d'installation ;
-  - `@types/node` passe en version 22, exigée par Vitest 5 et conforme au Node utilisé ; `@testing-library/dom` est requis par Testing Library pour React ;
-  - polices du système plutôt que Google Fonts : rien à télécharger au build ;
-  - la réécriture de Next.js relaie le chemin, les cookies et les en-têtes, mais n'ajoute pas `X-Forwarded-For` ; elle transmet celui que pose un proxy placé devant (vérifié le 2026-12-07). Sans un tel proxy, l'API voit toutes les connexions venir de Next.js, et la limite de tentatives devient commune à tous les validateurs. En production, le proxy doit ajouter l'adresse qu'il voit en fin d'en-tête (par exemple `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` avec nginx).
-  - front : chaque réponse de l'API est vérifiée par zod ; un 401 vide le cache des requêtes et renvoie à la connexion ; le paramètre `next` de la connexion n'accepte que des chemins internes (ni `//hote`, ni `/\hote`). `proxy.ts` (nom du middleware dans Next.js 16) ne fait que rediriger sans cookie ; il ne vérifie pas la session.
-  - liste des documents : les filtres vivent dans l'URL, pour qu'une vue se partage et que le retour arrière fonctionne ; les listes déroulantes sont des `select` natifs, plus simples et accessibles que ceux de shadcn pour quatre valeurs ;
-  - fiche d'un document : le texte des extraits est affiché comme du texte, jamais comme du HTML ; une source qui n'est pas une adresse web (fichier local) n'est pas un lien ; les extraits sont numérotés à partir de 1 pour le validateur, l'API et l'historique les comptant à partir de 0. Avec Cache Components, tout composant qui lit l'URL est placé sous `Suspense`, y compris le bandeau du layout : sans cela, `next build` échoue sur les routes dynamiques ;
-  - panneau de décision : une confirmation rappelle l'effet de chaque décision sur les réponses de Lafiya, et prévient le responsable du projet que sa validation sera relue ; les règles de commentaire sont vérifiées par zod avant l'envoi, puis par l'API ; la réponse de l'API remplace la fiche en cache et la liste est rechargée ; « Document suivant à relire » prend le premier document en attente, à corriger ou à relire par le référent, dans l'ordre de l'API.
+- **Mise en œuvre** (2026-12-07 et 2026-12-08), en petits commits :
+  1. modèle de données, entrée `reset_by_ingestion` et script de reprise ;
+  2. recopie des statuts dans Qdrant et réconciliation ;
+  3. application de validation, comptes (`scripts/reviewers.py`) et sessions ;
+  4. routes des documents : liste, fiche, extraits, décision, commentaire, nouvelle recopie ;
+  5. squelette du front ;
+  6. client de l'API, connexion et `proxy.ts` ;
+  7. liste des documents ;
+  8. fiche d'un document : informations, historique, extraits ;
+  9. panneau de décision ;
+  10. procédure de validation dans le README.
+
+  Un correctif s'y ajoute : l'adresse retenue pour la limite de tentatives (voir plus bas).
+
+**Précisions de mise en œuvre, côté serveur** :
+- aucune variable d'environnement nouvelle : le port se choisit au lancement (8001 en développement), et le cookie est `Secure` dès que `ENVIRONMENT` n'est pas `development` ;
+- la limite de tentatives compte par adresse : la dernière de `X-Forwarded-For`, ajoutée par le proxy placé devant Next.js, les précédentes venant du client et pouvant être inventées. La première adresse était lue au départ ; le correctif date du 2026-12-07. C'est acceptable parce que l'API n'est joignable que par le front, et qu'une clé de 256 bits ne se devine pas ;
+- la réécriture de Next.js relaie le chemin, les cookies et les en-têtes, mais n'ajoute pas `X-Forwarded-For` ; elle transmet celui que pose un proxy placé devant (vérifié le 2026-12-07). Sans un tel proxy, l'API voit toutes les connexions venir de Next.js, et la limite de tentatives devient commune à tous les validateurs. En production, le proxy doit ajouter l'adresse qu'il voit en fin d'en-tête (avec nginx : `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`) ;
+- le compte est relu à chaque requête, si bien qu'un compte désactivé perd ses sessions ouvertes ; Redis ne garde que l'empreinte de l'identifiant de session ;
+- une décision identique au statut en place est acceptée : c'est ainsi que le référent valide un document validé par le responsable du projet ;
+- les extraits d'un document sont lus en entier dans Qdrant puis triés par `chunk_index`, qui n'a pas d'index de tri ; un document compte au plus quelques centaines d'extraits ;
+- le type (fiche Web ou PDF) se déduit de l'URL source, `source_documents` ne le stockant pas.
+
+**Précisions de mise en œuvre, côté front** :
+- projet créé par `create-next-app` 16.5.1. Tailwind passe par `@tailwindcss/turbopack`, réglage par défaut de cette version, au lieu de `@tailwindcss/postcss` ;
+- shadcn/ui (base Radix, style nova) ajoute `radix-ui`, `lucide-react`, `class-variance-authority`, `tw-animate-css` et `shadcn`, dont la feuille de style est importée. Il ajoute aussi `cn`, qui remplace `clsx` et `tailwind-merge` : même dépôt (shadcn-ui/cn) et même mainteneur que shadcn, sans script d'installation ;
+- `@types/node` passe en version 22, exigée par Vitest 5 et conforme au Node utilisé ; `@testing-library/dom` est requis par Testing Library pour React ;
+- polices du système plutôt que Google Fonts : rien à télécharger au build ;
+- chaque réponse de l'API est vérifiée par zod ; un 401 vide le cache des requêtes et renvoie à la connexion ; le paramètre `next` de la connexion n'accepte que des chemins internes (ni `//hote`, ni `/\hote`). `proxy.ts` (nom du middleware dans Next.js 16) ne fait que rediriger sans cookie ; il ne vérifie pas la session ;
+- liste : les filtres vivent dans l'URL, pour qu'une vue se partage et que le retour arrière fonctionne ; les listes déroulantes sont des `select` natifs, plus simples et accessibles que ceux de shadcn pour quatre valeurs ;
+- fiche : le texte des extraits est affiché comme du texte, jamais comme du HTML ; une source qui n'est pas une adresse web (fichier local) n'est pas un lien ; les extraits sont numérotés à partir de 1 pour le validateur, l'API et l'historique les comptant à partir de 0 ;
+- avec Cache Components, tout composant qui lit l'URL est placé sous `Suspense`, y compris le bandeau du layout : sans cela, `next build` échoue sur les routes dynamiques ;
+- décision : une confirmation rappelle l'effet de chaque décision sur les réponses de Lafiya, et prévient le responsable du projet que sa validation sera relue. Les règles de commentaire sont vérifiées par zod avant l'envoi, puis par l'API. La réponse de l'API remplace la fiche en cache et la liste est rechargée. « Document suivant à relire » prend le premier document en attente, à corriger ou à relire par le référent, dans l'ordre de l'API.
+
+**Vérifications** :
+- tests automatiques : `pytest` côté serveur, avec un test d'intégration qui montre, sur une collection Qdrant temporaire, qu'une décision ajoute puis retire un document de la recherche du RAG ; Vitest côté front ;
+- essais réels dans un navigateur, sur le build de production du front, avec la vraie API de validation branchée sur un stockage en mémoire : connexion, liste, filtres, fiche, extraits, décision, « Réessayer » ;
+- pas encore vérifiés contre une vraie base : les accès MongoDB de `MongoReviewStore` et des scripts, le projet n'ayant pas de MongoDB local et rien n'ayant été écrit sur Atlas.
 
 **Conséquences** :
 - Le CDC §7.6 devient vérifiable document par document, avec la trace de chaque décision.
 - Les 35 documents validés par le responsable du projet restent servis sans relecture du référent, comme depuis l'ADR-023 ; l'interface les place en tête de la liste à relire.
-- Nouvelle dépendance d'exploitation : Node pour servir le front. L'hébergement reste à choisir lors de la mise en service.
-- Le script de reprise doit être lancé une fois sur le cluster Atlas par le responsable du projet.
+- Nouvelle dépendance d'exploitation : Node pour servir le front. L'hébergement reste à choisir lors de la mise en service, avec un proxy en HTTPS qui pose `X-Forwarded-For`.
+- Avant la mise en service, le responsable du projet doit lancer une fois le script de reprise sur le cluster Atlas et créer les comptes des validateurs.
 
 **Décideurs** : DrEPL (développeur, responsable du projet) (2026-12-07).
 
