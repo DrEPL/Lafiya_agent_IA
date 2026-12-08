@@ -16,6 +16,7 @@ from app.core.config import Settings, get_settings
 from app.core.logging import event_logger
 from app.main import app
 from app.review_main import app as review_app
+from app.services import review_auth
 from tests.review_fakes import FakeDirectory, FakeReviewQdrant, FakeReviewStore
 
 APP_SECRET = "test-app-secret"
@@ -172,6 +173,13 @@ async def client(
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
         yield http
     app.dependency_overrides.clear()
+
+
+@pytest.fixture(autouse=True)
+def fast_password_hashing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """scrypt à coût réduit : le réglage réel coûte 0,7 s par empreinte."""
+    monkeypatch.setattr(review_auth, "SCRYPT_N", 2**4)
+    review_auth._dummy_hash.cache_clear()
 
 
 @pytest.fixture

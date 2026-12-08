@@ -35,8 +35,8 @@ def get_store() -> ReviewStore:
 class ReviewerDirectory:
     """Accès aux comptes des validateurs (collection reviewers)."""
 
-    async def by_key_hash(self, key_hash: str) -> Reviewer | None:
-        return await Reviewer.find_one(Reviewer.key_hash == key_hash)
+    async def by_username(self, username: str) -> Reviewer | None:
+        return await Reviewer.find_one(Reviewer.username == username)
 
     async def by_id(self, reviewer_id: str) -> Reviewer | None:
         try:

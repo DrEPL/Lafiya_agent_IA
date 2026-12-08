@@ -39,6 +39,7 @@ export function fakeApi(reply: (config: InternalAxiosRequestConfig) => FakeReply
 
 export const reviewer = {
   id: "r1",
+  username: "drtest",
   display_name: "Dr Test",
   role: "medical_referent",
   can_decide: true,

@@ -32,8 +32,8 @@ Règle : si la réponse à "pourquoi ce choix ?" n'est pas ici, c'est une dette 
   - un échec en fin d'ingestion est journalisé sans interrompre le pipeline ;
   - chaque exécution consigne un événement `document_statuses_synced`, sans texte de document.
 - **Exposition** : une application FastAPI distincte (`app.review_main:app`) sert l'API JSON de validation, sur un port non exposé par le tunnel public du webhook. L'application du webhook ne change pas.
-- **Authentification** :
-  - clé personnelle créée par script, dont seul le SHA-256 est stocké ;
+- **Authentification** (modifiée le 2026-12-08, voir plus bas) :
+  - identifiant et mot de passe, comptes créés par script ; seule l'empreinte scrypt du mot de passe est stockée ;
   - session dans Redis, cookie `HttpOnly` et `SameSite=Strict`, jeton anti-CSRF, limite de tentatives ;
   - un ou deux validateurs, sans attribution de documents.
 - **Front** (`frontend/`, accord du responsable du projet pour une nouvelle stack JS) :
@@ -54,9 +54,15 @@ Règle : si la réponse à "pourquoi ce choix ?" n'est pas ici, c'est une dette 
 
   Un correctif s'y ajoute : l'adresse retenue pour la limite de tentatives (voir plus bas).
 
+- **Identifiant et mot de passe au lieu de la clé d'accès** (demande du responsable du projet le 2026-12-08, la clé étant jugée trop lourde à utiliser) :
+  - le validateur se connecte avec un identifiant (en minuscules, unique) et un mot de passe d'au moins 10 caractères ;
+  - le mot de passe est haché par `scrypt` de la bibliothèque standard, sans dépendance nouvelle, avec un sel par compte et les réglages minimaux de l'OWASP (N = 2^17, r = 8, p = 1 : environ 0,7 s et 128 Mo par calcul). Les réglages sont stockés avec l'empreinte, si bien qu'on pourra les relever sans casser les mots de passe existants ;
+  - un identifiant inconnu et un mauvais mot de passe reçoivent la même réponse, dans le même temps : une empreinte factice, calculée au démarrage de l'API, est vérifiée à la place d'un compte absent. Le calcul se fait hors de la boucle d'événements ;
+  - `scripts/reviewers.py` demande le mot de passe deux fois, sans écho (`getpass`) ; il n'apparaît ni en argument, ni dans l'historique du terminal, ni dans les logs. Commandes : `list`, `add`, `password`, `disable`. À chaque lancement, le script retire l'ancien index unique `key_hash_1` et les empreintes de clés ; un compte créé avec une clé se convertit par `password --id ... --new-username ...`. L'index sur `username` est clairsemé, pour que ces anciens comptes sans identifiant ne se gênent pas.
+
 **Précisions de mise en œuvre, côté serveur** :
 - aucune variable d'environnement nouvelle : le port se choisit au lancement (8001 en développement), et le cookie est `Secure` dès que `ENVIRONMENT` n'est pas `development` ;
-- la limite de tentatives compte par adresse : la dernière de `X-Forwarded-For`, ajoutée par le proxy placé devant Next.js, les précédentes venant du client et pouvant être inventées. La première adresse était lue au départ ; le correctif date du 2026-12-07. C'est acceptable parce que l'API n'est joignable que par le front, et qu'une clé de 256 bits ne se devine pas ;
+- la limite de tentatives compte par adresse : la dernière de `X-Forwarded-For`, ajoutée par le proxy placé devant Next.js, les précédentes venant du client et pouvant être inventées. La première adresse était lue au départ ; le correctif date du 2026-12-07. C'est acceptable parce que l'API n'est joignable que par le front, et que chaque essai coûte un calcul scrypt d'environ 0,7 s ;
 - la réécriture de Next.js relaie le chemin, les cookies et les en-têtes, mais n'ajoute pas `X-Forwarded-For` ; elle transmet celui que pose un proxy placé devant (vérifié le 2026-12-07). Sans un tel proxy, l'API voit toutes les connexions venir de Next.js, et la limite de tentatives devient commune à tous les validateurs. En production, le proxy doit ajouter l'adresse qu'il voit en fin d'en-tête (avec nginx : `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`) ;
 - le compte est relu à chaque requête, si bien qu'un compte désactivé perd ses sessions ouvertes ; Redis ne garde que l'empreinte de l'identifiant de session ;
 - une décision identique au statut en place est acceptée : c'est ainsi que le référent valide un document validé par le responsable du projet ;

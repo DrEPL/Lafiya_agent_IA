@@ -16,7 +16,7 @@ Node 22 ou plus, npm.
 - `lib/schemas.ts` : schémas zod alignés sur `app/api/review_schemas.py` ; chaque réponse est vérifiée à la réception.
 - `components/query-provider.tsx` : TanStack Query (pas de nouvel essai sur une erreur 4xx) et réaction aux sessions expirées.
 - `proxy.ts` : renvoie vers `/login` une page demandée sans cookie de session ; l'API reste seule juge de l'accès.
-- `app/login` : connexion par clé d'accès ; retour à la page demandée (paramètre `next`, limité aux chemins internes).
+- `app/login` : connexion par identifiant et mot de passe ; retour à la page demandée (paramètre `next`, limité aux chemins internes).
 - `app/documents` : liste des documents dans l'ordre de relecture donné par l'API, compteurs par statut, filtres portés par l'URL (`status`, `language`, `kind`, `q`), alertes « à relire par le référent », « contenu modifié » et « recopie Qdrant en échec ». L'accueil `/` y renvoie.
 - `app/documents/[id]` : fiche d'un document (informations, lien vers la source, historique du plus récent au plus ancien, extraits par pages de 20 à cocher pour les citer). Les extraits sont numérotés à partir de 1 ; l'API les compte à partir de 0.
 - Décision sur la fiche (`components/decision-panel.tsx`) : Valider, Demander une correction, Rejeter, avec confirmation qui rappelle l'effet sur les réponses de Lafiya ; commentaire obligatoire pour un rejet ou une correction ; « Commenter sans décider » ; extraits cochés joints. La décision porte le `document_hash` lu : si le contenu a changé, l'API répond 409 et le panneau propose de recharger. Ensuite, la fiche et la liste se mettent à jour et un lien mène au document suivant à relire.

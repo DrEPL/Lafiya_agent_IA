@@ -1,8 +1,9 @@
 """Authentification des validateurs du corpus (ADR-027).
 
-- Clé d'accès personnelle : 256 bits aléatoires, montrée une seule fois à sa
-  création ; seul son SHA-256 est stocké. Une clé de cette entropie n'a pas
-  besoin d'un hachage lent.
+- Identifiant et mot de passe : le mot de passe est haché par scrypt (bibliothèque
+  standard), avec un sel par compte et les réglages minimaux de l'OWASP
+  (N = 2^17, r = 8, p = 1). Les réglages sont stockés avec l'empreinte : les
+  changer plus tard ne casse pas les mots de passe existants.
 - Session dans Redis : review:session:{SHA-256 de l'identifiant}, 8 h. Le
   cookie porte l'identifiant ; Redis n'en garde que l'empreinte.
 - Jeton anti-CSRF par session, renvoyé dans un cookie lisible par le front et
@@ -10,6 +11,8 @@
 - Limite de tentatives : 5 échecs par adresse en 15 minutes.
 """
 
+import base64
+import functools
 import hashlib
 import hmac
 import json
@@ -33,14 +36,86 @@ LOGIN_WINDOW_SECONDS = 15 * 60
 DECIDING_ROLES = frozenset({ReviewerRole.MEDICAL_REFERENT, ReviewerRole.PROJECT_LEAD})
 
 
-def generate_key() -> str:
-    """Nouvelle clé d'accès, à remettre au validateur et jamais stockée."""
-    return secrets.token_urlsafe(32)
+MIN_PASSWORD_LENGTH = 10
+MAX_PASSWORD_LENGTH = 200
+SCRYPT_N = 2**17
+SCRYPT_R = 8
+SCRYPT_P = 1
+_SCRYPT_DKLEN = 32
+_SCRYPT_MAXMEM = 256 * 1024 * 1024
+_HASH_SCHEME = "scrypt"
 
 
-def hash_key(key: str) -> str:
-    """Empreinte stockée d'une clé d'accès."""
-    return hashlib.sha256(key.strip().encode("utf-8")).hexdigest()
+def _scrypt(password: str, salt: bytes, n: int, r: int, p: int) -> bytes:
+    return hashlib.scrypt(
+        password.encode("utf-8"),
+        salt=salt,
+        n=n,
+        r=r,
+        p=p,
+        dklen=_SCRYPT_DKLEN,
+        maxmem=_SCRYPT_MAXMEM,
+    )
+
+
+def hash_password(password: str) -> str:
+    """Empreinte stockée : « scrypt$N$r$p$sel$empreinte » (base64 URL)."""
+    salt = secrets.token_bytes(16)
+    digest = _scrypt(password, salt, SCRYPT_N, SCRYPT_R, SCRYPT_P)
+    encode = base64.urlsafe_b64encode
+    return "$".join(
+        [
+            _HASH_SCHEME,
+            str(SCRYPT_N),
+            str(SCRYPT_R),
+            str(SCRYPT_P),
+            encode(salt).decode(),
+            encode(digest).decode(),
+        ]
+    )
+
+
+def verify_password(password: str, stored: str | None) -> bool:
+    """Vrai si le mot de passe correspond à l'empreinte, en temps constant.
+
+    Sans empreinte (compte inconnu ou sans mot de passe), le calcul a quand même
+    lieu sur une empreinte factice : la durée ne révèle pas si le compte existe.
+    """
+    try:
+        scheme, n, r, p, salt, digest = (stored or _dummy_hash()).split("$")
+        if scheme != _HASH_SCHEME:
+            return False
+        expected = base64.urlsafe_b64decode(digest)
+        computed = _scrypt(password, base64.urlsafe_b64decode(salt), int(n), int(r), int(p))
+    except (ValueError, TypeError):
+        return False
+    return stored is not None and hmac.compare_digest(computed, expected)
+
+
+def password_problem(password: str) -> str | None:
+    """Raison du refus d'un nouveau mot de passe, ou None s'il convient."""
+    if len(password) < MIN_PASSWORD_LENGTH:
+        return f"Le mot de passe doit compter au moins {MIN_PASSWORD_LENGTH} caractères."
+    if len(password) > MAX_PASSWORD_LENGTH:
+        return f"Le mot de passe doit compter au plus {MAX_PASSWORD_LENGTH} caractères."
+    return None
+
+
+def normalize_username(username: str) -> str:
+    """Identifiant comparé sans espaces autour ni majuscules."""
+    return username.strip().lower()
+
+
+@functools.cache
+def _dummy_hash() -> str:
+    """Empreinte factice, calculée au premier besoin : même coût qu'une vraie."""
+    return hash_password(secrets.token_urlsafe(16))
+
+
+def prepare_password_hashing() -> None:
+    """Calcule l'empreinte factice d'avance (démarrage de l'API) : sans cela, la
+    première tentative sur un compte inconnu durerait deux fois plus longtemps."""
+    _dummy_hash()
 
 
 def same_token(expected: str, received: str | None) -> bool:

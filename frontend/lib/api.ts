@@ -79,8 +79,8 @@ async function parsed<T extends z.ZodType>(schema: T, request: Promise<{ data: u
   return schema.parse(data) as z.infer<T>;
 }
 
-export function login(key: string): Promise<Reviewer> {
-  return parsed(Reviewer, api.post(LOGIN_PATH, { key }));
+export function login(username: string, password: string): Promise<Reviewer> {
+  return parsed(Reviewer, api.post(LOGIN_PATH, { username, password }));
 }
 
 export async function logout(): Promise<void> {

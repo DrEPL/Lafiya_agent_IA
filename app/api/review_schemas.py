@@ -22,13 +22,15 @@ ChunkRef = Annotated[int, Field(ge=0)]
 
 
 class LoginRequest(BaseModel):
-    key: str = Field(min_length=1, max_length=200)
+    username: str = Field(min_length=1, max_length=100)
+    password: str = Field(min_length=1, max_length=200)
 
 
 class ReviewerOut(BaseModel):
     """Validateur connecté."""
 
     id: str
+    username: str | None
     display_name: str
     role: ReviewerRole
     can_decide: bool

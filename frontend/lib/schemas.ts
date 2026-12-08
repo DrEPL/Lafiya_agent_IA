@@ -30,6 +30,7 @@ const DateTime = z.string();
 
 export const Reviewer = z.object({
   id: z.string(),
+  username: z.string().nullable(),
   display_name: z.string(),
   role: ReviewerRole,
   can_decide: z.boolean(),
@@ -103,7 +104,9 @@ export type ChunkPage = z.infer<typeof ChunkPage>;
 export const MAX_COMMENT_LENGTH = 4000;
 
 export const LoginForm = z.object({
-  key: z.string().trim().min(1, "Saisissez votre clé d'accès.").max(200),
+  username: z.string().trim().min(1, "Saisissez votre identifiant.").max(100),
+  // Le mot de passe est envoyé tel quel : un espace peut en faire partie
+  password: z.string().min(1, "Saisissez votre mot de passe.").max(200),
 });
 export type LoginForm = z.infer<typeof LoginForm>;
 

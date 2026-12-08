@@ -1,12 +1,13 @@
 """Connexion des validateurs du corpus (ADR-027).
 
-POST /api/review/auth/login   clé d'accès -> cookie de session et cookie CSRF
+POST /api/review/auth/login   identifiant et mot de passe -> cookies de session et CSRF
 POST /api/review/auth/logout  ferme la session (jeton CSRF exigé)
 GET  /api/review/auth/me      validateur connecté
 
-Journal : review_login et review_login_failed, sans la clé ni l'adresse.
+Journal : review_login et review_login_failed, sans mot de passe, identifiant ni adresse.
 """
 
+import asyncio
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
@@ -29,10 +30,11 @@ from app.services.review_auth import (
     SESSION_TTL_SECONDS,
     clear_login_failures,
     close_session,
-    hash_key,
     login_blocked,
+    normalize_username,
     open_session,
     record_login_failure,
+    verify_password,
 )
 
 router = APIRouter(prefix="/api/review/auth", tags=["validation"])
@@ -43,6 +45,7 @@ SettingsDep = Annotated[Settings, Depends(get_settings)]
 def reviewer_out(reviewer: Reviewer) -> ReviewerOut:
     return ReviewerOut(
         id=str(reviewer.id),
+        username=reviewer.username,
         display_name=reviewer.display_name,
         role=reviewer.role,
         can_decide=reviewer.role in DECIDING_ROLES,
@@ -76,18 +79,21 @@ async def login(
     directory: DirectoryDep,
     settings: SettingsDep,
 ) -> ReviewerOut:
-    """Ouvre une session pour la clé d'accès donnée."""
+    """Ouvre une session si l'identifiant et le mot de passe correspondent."""
     address = client_address(request)
     if await login_blocked(redis, address):
         raise HTTPException(
             status.HTTP_429_TOO_MANY_REQUESTS,
             "Trop de tentatives : réessayez dans 15 minutes.",
         )
-    reviewer = await directory.by_key_hash(hash_key(body.key))
-    if reviewer is None or not reviewer.active:
+    reviewer = await directory.by_username(normalize_username(body.username))
+    stored = reviewer.password_hash if reviewer is not None else None
+    # scrypt coûte environ 0,7 s : hors de la boucle d'événements
+    valid = await asyncio.to_thread(verify_password, body.password, stored)
+    if reviewer is None or not reviewer.active or not valid:
         await record_login_failure(redis, address)
         event_logger.emit("review_login_failed", level=LogLevel.WARNING)
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Clé d'accès invalide.")
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Identifiant ou mot de passe incorrect.")
 
     await clear_login_failures(redis, address)
     await directory.record_login(reviewer)

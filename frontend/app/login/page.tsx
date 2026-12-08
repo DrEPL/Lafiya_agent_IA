@@ -13,7 +13,7 @@ export default function LoginPage() {
         <CardHeader>
           <CardTitle>Validation du corpus</CardTitle>
           <CardDescription>
-            Connectez-vous avec la clé d&apos;accès personnelle remise par le responsable du
+            Connectez-vous avec l&apos;identifiant et le mot de passe créés par le responsable du
             projet.
           </CardDescription>
         </CardHeader>

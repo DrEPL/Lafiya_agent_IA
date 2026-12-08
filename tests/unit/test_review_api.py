@@ -14,7 +14,8 @@ from app.models.schemas import (
 from app.services import retry, review
 from tests.review_fakes import FakeDirectory, FakeReviewQdrant, FakeReviewStore, make_document
 
-KEY = "cle-de-test-api"
+USERNAME = "drtest"
+PASSWORD = "mot-de-passe-de-test"
 BASE = "/api/review/documents"
 
 
@@ -32,9 +33,11 @@ def construct_reviews(monkeypatch: pytest.MonkeyPatch) -> None:
 async def logged_in(
     review_client: httpx.AsyncClient, directory: FakeDirectory, review_store: FakeReviewStore
 ) -> httpx.AsyncClient:
-    reviewer = directory.add(KEY, role=ReviewerRole.MEDICAL_REFERENT)
+    reviewer = directory.add(USERNAME, PASSWORD, role=ReviewerRole.MEDICAL_REFERENT)
     review_store.names[str(reviewer.id)] = reviewer.display_name
-    response = await review_client.post("/api/review/auth/login", json={"key": KEY})
+    response = await review_client.post(
+        "/api/review/auth/login", json={"username": USERNAME, "password": PASSWORD}
+    )
     assert response.status_code == 200
     return review_client
 

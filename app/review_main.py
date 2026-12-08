@@ -9,6 +9,7 @@ Lancement en développement :
     .venv\\Scripts\\python.exe -m uvicorn app.review_main:app --port 8001
 """
 
+import asyncio
 import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -24,6 +25,7 @@ from app.core.middleware import RequestLoggingMiddleware
 from app.core.redis import create_redis_client
 from app.models.schemas import DocumentReview, LogEntry, LogSource, Reviewer, SourceDocument
 from app.services.qdrant import create_qdrant_client
+from app.services.review_auth import prepare_password_hashing
 
 logger = logging.getLogger("lafiya.review")
 
@@ -39,6 +41,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     event_logger.start(LogSource.REVIEW)
     app.state.redis = create_redis_client(settings.REDIS_URL)
     app.state.qdrant = create_qdrant_client(settings)
+    await asyncio.to_thread(prepare_password_hashing)
 
     yield
 

@@ -19,21 +19,24 @@ from app.models.schemas import (
     SourceDocument,
     ValidationStatus,
 )
-from app.services.review_auth import hash_key
+from app.services.review_auth import hash_password
 
 INGESTED_AT = datetime(2026, 12, 2, 10, 0, tzinfo=UTC)
 
 
 def make_reviewer(
-    key: str = "cle-test",
+    username: str = "drtest",
+    password: str | None = None,
     role: ReviewerRole = ReviewerRole.MEDICAL_REFERENT,
     name: str = "Référent test",
 ) -> Reviewer:
+    """Compte de test ; l'empreinte n'est calculée que si un mot de passe est donné."""
     return Reviewer.model_construct(
         id=PydanticObjectId(),
+        username=username,
         display_name=name,
         role=role,
-        key_hash=hash_key(key),
+        password_hash=hash_password(password) if password is not None else None,
         active=True,
         last_login_at=None,
     )
@@ -69,13 +72,18 @@ class FakeDirectory:
         self.reviewers: dict[str, Reviewer] = {}
         self.logins: list[str] = []
 
-    def add(self, key: str, role: ReviewerRole = ReviewerRole.MEDICAL_REFERENT) -> Reviewer:
-        reviewer = make_reviewer(key, role)
+    def add(
+        self,
+        username: str,
+        password: str | None,
+        role: ReviewerRole = ReviewerRole.MEDICAL_REFERENT,
+    ) -> Reviewer:
+        reviewer = make_reviewer(username, password, role)
         self.reviewers[str(reviewer.id)] = reviewer
         return reviewer
 
-    async def by_key_hash(self, key_hash: str) -> Reviewer | None:
-        return next((r for r in self.reviewers.values() if r.key_hash == key_hash), None)
+    async def by_username(self, username: str) -> Reviewer | None:
+        return next((r for r in self.reviewers.values() if r.username == username), None)
 
     async def by_id(self, reviewer_id: str) -> Reviewer | None:
         return self.reviewers.get(reviewer_id)

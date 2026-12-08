@@ -29,7 +29,7 @@ Ce document décrit ce qui est réellement construit, pour le comparer au cahier
 ## 2. Architecture
 
 - **Web** : FastAPI. Il vérifie la signature Meta, déduplique (Redis, 7 jours), dépose le contenu du message dans Redis (24 h) et met en file Taskiq. Pour une note vocale, seul l'identifiant du média est déposé. Le webhook commande aussi la suppression des médias envoyés une fois la note remise. (ADR-001, ADR-003, ADR-019)
-- **Validation du corpus** : une application FastAPI distincte (`app.review_main`), sur un port non exposé par le tunnel public, avec des comptes de validateurs à clé personnelle et des sessions dans Redis. Un front Next.js 16 (`frontend/`, Node) la relaie par une réécriture de `/api/review`. (ADR-027)
+- **Validation du corpus** : une application FastAPI distincte (`app.review_main`), sur un port non exposé par le tunnel public, avec des comptes de validateurs à identifiant et mot de passe et des sessions dans Redis. Un front Next.js 16 (`frontend/`, Node) la relaie par une réécriture de `/api/review`. (ADR-027)
 - **Worker** : un processus Taskiq exécute un graphe LangGraph. Un verrou Redis par utilisateur répond à ses messages dans l'ordre, et chaque appel externe a ses nouvelles tentatives bornées. (ADR-020)
 - **Modèles** :
   - Anthropic Haiku 5.5 pour le français et l'anglais (tri, reformulation, génération, réponses conversationnelles), et pour le tri des messages écrits en wolof qui ne sont pas des questions de santé ;

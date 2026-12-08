@@ -68,13 +68,13 @@ Le référent médical relit chaque document du corpus et décide : valider, dem
    ```powershell
    .venv\Scripts\python.exe -m scripts.backfill_review_history --apply
    ```
-2. **Créer un compte par validateur** (réservé au responsable du projet). La clé d'accès s'affiche une seule fois ; la remettre par un canal sûr, jamais par un ticket, un commit ou une conversation. Seul son SHA-256 est stocké :
+2. **Créer un compte par validateur** (réservé au responsable du projet) : un identifiant et un mot de passe d'au moins 10 caractères. Le mot de passe est demandé deux fois, sans s'afficher, et n'apparaît ni dans la commande ni dans l'historique du terminal ; seule son empreinte scrypt est stockée. Le communiquer au validateur par un canal sûr, jamais par un ticket, un commit ou une conversation :
    ```powershell
-   .venv\Scripts\python.exe -m scripts.reviewers add --name "Nom affiché" --role medical_referent
+   .venv\Scripts\python.exe -m scripts.reviewers add --username drdiop --name "Dr Diop" --role medical_referent
    ```
-   Rôles : `medical_referent` (référent médical) et `project_lead` (responsable du projet, dont les validations restent à relire par le référent). Autres commandes : `list`, `rotate --id <id>` (nouvelle clé), `disable --id <id>` (les sessions ouvertes sont refusées aussitôt).
+   Sous bash (UCRT64, Git Bash), écrire `.venv/Scripts/python.exe`. Rôles : `medical_referent` (référent médical) et `project_lead` (responsable du projet, dont les validations restent à relire par le référent). Autres commandes : `list`, `password --username <login>` (nouveau mot de passe), `disable --username <login>` (les sessions ouvertes sont refusées aussitôt). Un compte créé avec l'ancienne clé d'accès se convertit par `password --id <id donné par list> --new-username <login>`.
 3. **Lancer l'API de validation et le front** (voir « Démarrage en développement ») : `app.review_main` sur le port 8001, que le tunnel du webhook n'expose pas, puis `npm run dev` ou `npm run build` et `npm start` dans `frontend/`.
-4. **Relire** : le validateur se connecte avec sa clé, ouvre la liste (documents à relire en tête), lit la fiche d'un document et ses extraits, coche les extraits à citer, puis valide, demande une correction ou rejette après confirmation. Un rejet ou une correction exige un commentaire ; « Commenter sans décider » ajoute une note sans changer le statut.
+4. **Relire** : le validateur se connecte avec son identifiant et son mot de passe, ouvre la liste (documents à relire en tête), lit la fiche d'un document et ses extraits, coche les extraits à citer, puis valide, demande une correction ou rejette après confirmation. Un rejet ou une correction exige un commentaire ; « Commenter sans décider » ajoute une note sans changer le statut.
 5. **Effet immédiat** : la décision est enregistrée dans `source_documents` et `document_reviews`, puis recopiée sur les points Qdrant du document, sans réingestion. Un document validé sert aux réponses dès la requête suivante ; un document rejeté ou à corriger en sort aussitôt. Ses points restent dans Qdrant : une décision se renverse sans réingestion.
 6. **Si Qdrant n'a pas suivi** : la fiche affiche une alerte avec « Réessayer ». Chaque ingestion se termine aussi par une réconciliation de tous les statuts, qui se relance à la main après une panne :
    ```powershell
@@ -92,10 +92,10 @@ Le référent médical relit chaque document du corpus et décide : valider, dem
 
 - Application FastAPI distincte (`app.review_main:app`), sans broker ni webhook : MongoDB (`source_documents`, `document_reviews`, `reviewers`, `logs`), Redis et Qdrant. Le front Next.js ([`frontend/`](frontend/README.md)) l'atteint par une réécriture de `/api/review` (`REVIEW_API_URL`, lue au build).
 - Connexion :
-  - `POST /api/review/auth/login` avec la clé ouvre une session dans Redis pendant 8 h ; le cookie de session est `HttpOnly`, `SameSite=Strict`, et `Secure` hors développement ;
+  - `POST /api/review/auth/login` avec l'identifiant et le mot de passe ouvre une session dans Redis pendant 8 h ; un identifiant inconnu et un mauvais mot de passe reçoivent la même réponse, dans le même temps ; le cookie de session est `HttpOnly`, `SameSite=Strict`, et `Secure` hors développement ;
   - toute requête qui modifie quelque chose exige l'en-tête `X-CSRF-Token`, copie du cookie `review_csrf` ;
   - après 5 échecs en 15 minutes, une adresse est bloquée (429). L'adresse est la dernière de `X-Forwarded-For`.
-- Journal : connexions, décisions et commentaires dans `logs` (source `review`), sans texte de document ni clé.
+- Journal : connexions, décisions et commentaires dans `logs` (source `review`), sans texte de document ni mot de passe.
 
 ### Routes de l'API
 

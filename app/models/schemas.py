@@ -10,7 +10,7 @@ Conformité CDC (§8.2) :
   archivé et jamais supprimé (ADR-024).
 - SourceDocument : documents du corpus et statut de validation médicale (§7.6).
 - DocumentReview : historique des décisions de validation, en ajout seul (ADR-027).
-- Reviewer : compte d'un validateur, clé d'accès stockée hachée (ADR-027).
+- Reviewer : compte d'un validateur, identifiant et empreinte du mot de passe (ADR-027).
 - IngestionRun : rapport de chaque exécution du pipeline d'ingestion (§7.5).
 """
 
@@ -291,20 +291,28 @@ class SourceDocument(Document):
 class Reviewer(Document):
     """Compte d'un validateur des documents du corpus (ADR-027).
 
-    La clé d'accès n'est jamais stockée : seulement son SHA-256. Aucun numéro
-    ni adresse e-mail. Un compte désactivé ne peut plus se connecter, et ses
-    sessions ouvertes sont refusées à la requête suivante.
+    Connexion par identifiant et mot de passe ; le mot de passe n'est jamais
+    stocké, seulement son empreinte scrypt. Aucun numéro ni adresse e-mail. Un
+    compte désactivé ne peut plus se connecter, et ses sessions ouvertes sont
+    refusées à la requête suivante. Un compte créé avec l'ancienne clé d'accès
+    n'a ni identifiant ni mot de passe : il ne se connecte plus tant que
+    scripts/reviewers.py ne lui en a pas donné.
     """
 
+    username: str | None = None  # en minuscules, unique
     display_name: str
     role: ReviewerRole
-    key_hash: Annotated[str, Indexed(unique=True)]
+    password_hash: str | None = None
     active: bool = True
     created_at: datetime = Field(default_factory=utcnow)
     last_login_at: datetime | None = None
 
     class Settings:
         name = "reviewers"
+        indexes = [
+            # Clairsemé : les anciens comptes sans identifiant ne se gênent pas
+            IndexModel([("username", ASCENDING)], unique=True, sparse=True, name="username_1"),
+        ]
 
 
 class ReviewAction(StrEnum):
