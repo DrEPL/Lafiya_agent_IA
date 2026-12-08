@@ -17,6 +17,8 @@ Node 22 ou plus, npm.
 - `components/query-provider.tsx` : TanStack Query (pas de nouvel essai sur une erreur 4xx) et réaction aux sessions expirées.
 - `proxy.ts` : renvoie vers `/login` une page demandée sans cookie de session ; l'API reste seule juge de l'accès.
 - `app/login` : connexion par clé d'accès ; retour à la page demandée (paramètre `next`, limité aux chemins internes).
+- `app/documents` : liste des documents dans l'ordre de relecture donné par l'API, compteurs par statut, filtres portés par l'URL (`status`, `language`, `kind`, `q`), alertes « à relire par le référent », « contenu modifié » et « recopie Qdrant en échec ». L'accueil `/` y renvoie.
+- `lib/labels.ts` : libellés français et format des dates (une date sans fuseau, venue de MongoDB, est lue en UTC).
 
 ## Démarrage en développement
 

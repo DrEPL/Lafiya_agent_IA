@@ -5,12 +5,7 @@ import { usePathname, useRouter } from "next/navigation";
 
 import { Button } from "@/components/ui/button";
 import { logout, me } from "@/lib/api";
-import type { ReviewerRole } from "@/lib/schemas";
-
-export const ROLE_LABELS: Record<ReviewerRole, string> = {
-  medical_referent: "Référent médical",
-  project_lead: "Responsable du projet",
-};
+import { ROLE_LABELS } from "@/lib/labels";
 
 /** Validateur connecté et déconnexion ; masquée sur la page de connexion. */
 export function SessionBar() {
