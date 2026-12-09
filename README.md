@@ -52,12 +52,12 @@ Assistant WhatsApp d'information et d'orientation sur le **diabète** et l'**hyp
   Côté front, dans `frontend/` : `npm run typecheck`, `npm run lint`, `npm test` et `npm run build` (voir [`frontend/README.md`](frontend/README.md)).
 
 ## Conteneurs, pipeline DevSecOps et Fly.io (ADR-028)
-- Image de l'API : `Dockerfile` (Python Alpine, utilisateur non root `fastapiuser`). Écosystème local complet (API, Redis, Qdrant ; MongoDB Atlas lu dans `.env`) :
+- Image de l'API : `Dockerfile` (`python:3.13-slim`, paquets précompilés uniquement, utilisateur non root `fastapiuser`). Écosystème local complet (API, Redis, Qdrant ; MongoDB Atlas lu dans `.env`) :
   ```powershell
   docker compose up -d --build
   ```
   Le worker et l'application de validation utilisent la même image avec une autre commande, par exemple `taskiq worker app.tasks.broker:broker app.tasks.process_message --workers 1`.
-- Pipeline `.github/workflows/devsecops.yml`, à chaque push sur `main` : SonarQube, build et Trivy, pile Compose et OWASP ZAP, publication de l'image signée dans GHCR, puis déploiement sur Fly.io : préproduction testée par `/ready` et ZAP, production après approbation, en bleu-vert.
+- Pipeline `.github/workflows/devsecops.yml`, à chaque push sur `main` : ruff, ty, tests avec couverture et SonarQube, build et Trivy, pile Compose et OWASP ZAP, publication de l'image signée dans GHCR, puis déploiement sur Fly.io : préproduction testée par `/ready` et ZAP, production après approbation, en bleu-vert.
 - Configuration Fly.io : `fly.toml` (production), `fly.staging.toml` (préproduction). Mise en place, secrets et retour à une version précédente : [`docs/deploiement_fly.md`](docs/deploiement_fly.md).
 - Règles du scan ZAP : `.zap/rules.tsv` ; tout avertissement non listé fait échouer le pipeline.
 

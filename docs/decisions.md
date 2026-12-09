@@ -11,19 +11,19 @@ Règle : si la réponse à "pourquoi ce choix ?" n'est pas ici, c'est une dette 
 
 **Décision** :
 - **Image** (`Dockerfile`) :
-  - base `python:3.13-alpine` épinglée par empreinte, en deux étapes ;
-  - dépendances installées par `uv sync --frozen` depuis `uv.lock`, avec un cache BuildKit ; vérifié le 2026-12-08, toutes les dépendances ont des paquets précompilés pour musl et le build se passe de compilateur ;
-  - utilisateur `fastapiuser` (UID 10001), code propriété de root et donc en lecture seule, pip retiré, correctifs Alpine appliqués au build ;
-  - Uvicorn sans en-tête `Server`, un processus par conteneur, arrêt propre en 8 s (Fly.io arrête de force 10 s après `SIGTERM`, `kill_timeout`) ; `HEALTHCHECK` sur `/health` par le wget de BusyBox.
+  - base `python:3.13-slim` (Debian) épinglée par empreinte, en deux étapes. Alpine, demandée au départ, a été écartée le 2026-12-09 par le responsable du projet : pymongo ne publie aucun paquet précompilé pour musl et y était compilé depuis ses sources, sans ses extensions C, ce que SonarQube signalait (règle docker:S8541) ;
+  - dépendances installées par `uv sync --frozen --no-build` depuis `uv.lock` : paquets précompilés uniquement, aucun script d'installation exécuté ; cache BuildKit ;
+  - utilisateur `fastapiuser` (UID 10001), code propriété de root et donc en lecture seule, pip retiré, correctifs Debian appliqués au build ;
+  - Uvicorn sans en-tête `Server`, un processus par conteneur, arrêt propre en 8 s (Fly.io arrête de force 10 s après `SIGTERM`, `kill_timeout`) ; `HEALTHCHECK` sur `/health` en Python (l'image slim n'a ni curl ni wget).
 - **Contexte de build** (`.dockerignore`) : liste blanche (`pyproject.toml`, `uv.lock`, `app/`), pour qu'aucun `.env` ni donnée n'entre dans une image.
 - **Compose** (`docker-compose.yml`) :
   - service `api` aux limites d'une machine Fly.io (512 Mo, 10 s pour s'arrêter), en lecture seule, sans capacité Linux, avec `no-new-privileges` ;
   - Redis et Qdrant inchangés, et MongoDB jetable dans le profil `ci` ;
   - tous les ports publiés sur 127.0.0.1 seulement, ce qui change Redis et Qdrant, auparavant joignables depuis le réseau local.
 - **Pipeline** (`.github/workflows/devsecops.yml`) :
-  - SAST SonarQube, qui attend le quality gate, et build exécutés en parallèle ;
+  - tests et SAST, en parallèle du build : ruff, ty, pytest avec couverture de `app/` (pytest-cov, dépendance de développement ajoutée avec l'accord du responsable du projet le 2026-12-09), puis SonarQube, qui reçoit `coverage.xml` et attend le quality gate « Sonar way » (80 % de couverture du nouveau code ; `scripts/` et `frontend/` hors mesure). Clés vérifiées : projet `DrEPL_Lafiya_agent_IA`, organisation `askaan` ;
   - Trivy bloque les vulnérabilités HIGH et CRITICAL corrigeables, ainsi que tout secret hors des bibliothèques tierces (leurs docstrings donnent des faux positifs dans le SDK Anthropic) ;
-  - pile Compose puis ZAP baseline : tout avertissement bloque, sauf la règle informative 10049 (`.zap/rules.tsv`) ;
+  - pile Compose puis ZAP baseline : tout avertissement bloque, sauf la règle informative 10049 (`.zap/rules.tsv`) ; le dossier des rapports n'est ouvert en écriture qu'à l'utilisateur de ZAP (UID 1000, `setfacl`), pas à tous (`chmod 777`, signalé par SonarQube) ;
   - si tout a réussi, l'image exactement scannée (passée en artefact) est publiée dans GHCR, le registre privé du dépôt, avec `GITHUB_TOKEN`, puis signée par empreinte avec cosign sans clé ;
   - préproduction (`fly.staging.toml`) : vérification de la signature, copie dans le registre de l'application Fly.io, déploiement, puis `/ready` et ZAP sur l'application déployée ;
   - production (`fly.toml`) : après approbation du responsable du projet (environnement GitHub `production`), même image, déploiement bleu-vert (le trafic ne bascule que si les contrôles de santé des nouvelles machines passent), puis `/ready`.
@@ -42,13 +42,12 @@ Règle : si la réponse à "pourquoi ce choix ?" n'est pas ici, c'est une dette 
 - **Dépôt public** : les environnements GitHub, leurs secrets et l'approbation obligatoire sont donc disponibles sans offre payante. La signature sans clé inscrit l'identité du workflow dans le journal public Rekor, ce qui ne révèle rien de plus que le dépôt lui-même. Le paquet GHCR reste privé par défaut, sans raison de le publier.
 - **Jetons Fly.io** à renouveler tous les 90 jours.
 - **Périmètre** : le worker Taskiq n'est pas déployé. Une machine Fly.io garde son CPU entre les requêtes, il peut donc y tourner avec la même image (décision à prendre). Redis et l'accès à MongoDB Atlas depuis Fly.io restent à mettre en place.
-- **Vérifié localement le 2026-12-08** :
-  - build, hadolint, actionlint et shellcheck ;
-  - Trivy : aucune vulnérabilité HIGH ou CRITICAL corrigeable, aucun secret ;
-  - pile du profil `ci` démarrée sans `.env`, API à 123 Mo sur 512 ;
-  - ZAP sans aucun avertissement ;
-  - options de flyctl v0.5.28 et syntaxe TOML des deux configurations.
-- **Non vérifié** : `fly config validate` (il exige un compte), SonarQube, GHCR et cosign, les déploiements Fly.io, et une exécution réelle sur GitHub.
+- **Vérifié le 2026-12-09** :
+  - sur GitHub : build, Trivy, pile Compose et ZAP réussis ; l'analyse atteint SonarQube Cloud ;
+  - en local, image slim : build sans aucune compilation, hadolint, actionlint et shellcheck ; Trivy (Debian 13) sans vulnérabilité HIGH ou CRITICAL corrigeable ni secret ; pile `ci` saine, API à 113 Mo sur 512 ; ZAP sans avertissement ;
+  - job de tests rejoué dans un conteneur Linux sans `.env` : 379 tests réussis, 3 ignorés (intégration), couverture de `app/` à 88 % ;
+  - `fly config validate --strict` sur les deux configurations ; applications `lafiya-api` et `lafiya-api-staging` créées.
+- **Non vérifié** : quality gate SonarQube après ces corrections, GHCR et cosign, les déploiements Fly.io (carte bancaire refusée par Fly.io le 2026-12-09 : bases Redis et machines en attente).
 
 **Décideurs** : DrEPL (responsable du projet) (2026-12-08).
 

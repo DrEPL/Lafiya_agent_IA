@@ -36,7 +36,7 @@ Ce document décrit ce qui est réellement construit, pour le comparer au cahier
   - Anthropic Haiku 5.5 pour le français et l'anglais (tri, reformulation, génération, réponses conversationnelles), et pour le tri des messages écrits en wolof qui ne sont pas des questions de santé ;
   - Gemini `gemini-3.5-flash-lite` pour le wolof (tri, reformulation, génération, réponses conversationnelles, traduction des messages standards) (ADR-026) ;
   - ElevenLabs pour la voix : transcription Scribe `scribe_v3`, synthèse `eleven_v4` (ADR-025), uniquement avec des voix africaines : Ropako pour une femme qui l'a indiqué, Bakumba dans tous les autres cas, wolof compris.
-- **Conteneurs, CI et hébergement** : image Alpine non root de l'API, Compose avec Redis, Qdrant et MongoDB de test, pipeline GitHub Actions (SAST, SCA, DAST, image signée dans GHCR), déploiement sur Fly.io en préproduction puis en production bleu-vert après approbation ; actions et images épinglées par empreinte (ADR-028).
+- **Conteneurs, CI et hébergement** : image `python:3.13-slim` non root de l'API, Compose avec Redis, Qdrant et MongoDB de test, pipeline GitHub Actions (tests avec couverture, SAST, SCA, DAST, image signée dans GHCR), déploiement sur Fly.io en préproduction puis en production bleu-vert après approbation ; actions et images épinglées par empreinte (ADR-028).
 - **Prompts** : tous dans `app/agent/prompts/`, un fichier par usage (tri, réponse, conversation, reformulation, traduction, descriptions des outils) ; version inscrite dans chaque trace de réponse.
 - **Données** : MongoDB Atlas, piloté par Beanie (ADR-002) ; Redis ; Qdrant pour la base vectorielle (embeddings Voyage `voyage-4` en production, Ollama en développement) (ADR-011, ADR-016).
 
