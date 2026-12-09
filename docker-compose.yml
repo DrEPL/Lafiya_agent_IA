@@ -1,20 +1,69 @@
 # ==============================================================================
-# Docker Compose - Environnement local Lafiya
+# Docker Compose - Environnement local et environnement de test CI de Lafiya
 # Conformité CDC (§4.1, §4.2, §14.1) :
-# - Redis  : déduplication wamid 7j, file Taskiq, verrous (local)
-# - Qdrant : base vectorielle locale pour dev (port 6333)
-#            En prod : remplacer par Qdrant Cloud (QDRANT_URL dans .env)
-# - MongoDB : hébergé sur MongoDB Atlas (cloud)
+# - api     : API FastAPI (Dockerfile local), port 8000, avec les limites de
+#             la machine Fly.io (512 Mo, 10 s entre SIGTERM et l'arrêt forcé)
+# - Redis   : déduplication wamid 7j, file Taskiq, verrous (local)
+# - Qdrant  : base vectorielle locale pour dev (port 6333)
+#             En prod : remplacer par Qdrant Cloud (QDRANT_URL dans .env)
+# - MongoDB : hébergé sur MongoDB Atlas (MONGODB_URI dans .env) ; le service
+#             mongo (profil "ci") le remplace dans le pipeline GitHub Actions
+#
+# Ports publiés sur 127.0.0.1 seulement : rien n'est joignable depuis le
+# réseau local. Variables lues dans .env (en local) ou dans l'environnement
+# du pipeline (en CI) ; aucune valeur secrète n'est écrite ici.
+#
+# En local : docker compose up -d --build
+# En CI    : docker compose --profile ci up -d --no-build --wait
 # ==============================================================================
 
 services:
+  api:
+    build:
+      context: .
+    image: ${API_IMAGE:-lafiya-api:local}
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8000:8000"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # Adresses des services vues depuis le réseau Compose
+      REDIS_URL: redis://redis:6379/0
+      QDRANT_LOCAL_URL: http://qdrant:6333
+      # Valeurs de .env en local ; services du profil "ci" sinon
+      MONGODB_URI: ${MONGODB_URI:-mongodb://mongo:27017}
+      QDRANT_URL: ${QDRANT_URL:-http://qdrant:6333}
+      QDRANT_API_KEY: ${QDRANT_API_KEY:-}
+      USER_HASH_SECRET: ${USER_HASH_SECRET:?USER_HASH_SECRET manquant (.env ou environnement)}
+    depends_on:
+      redis:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+      mongo:
+        condition: service_healthy
+        required: false # absent en local (MongoDB Atlas)
+    # Contraintes de la machine Fly.io (fly.toml), pour qu'un dépassement
+    # apparaisse dès la CI
+    mem_limit: 512m
+    stop_grace_period: 10s
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
   redis:
     image: redis:8-alpine
     container_name: lafiya_redis
     restart: unless-stopped
     command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     volumes:
       - redis_data:/data
     healthcheck:
@@ -31,8 +80,8 @@ services:
     container_name: lafiya_qdrant
     restart: unless-stopped
     ports:
-      - "6333:6333"   # REST API + Dashboard UI
-      - "6334:6334"   # gRPC
+      - "127.0.0.1:6333:6333"   # REST API + Dashboard UI
+      - "127.0.0.1:6334:6334"   # gRPC
     volumes:
       - qdrant_data:/qdrant/storage
     environment:
@@ -43,6 +92,17 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+
+  mongo:
+    # MongoDB jetable du pipeline CI, sans port publié ni données conservées
+    image: mongo:8
+    profiles: ["ci"]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
 
 volumes:
   redis_data:

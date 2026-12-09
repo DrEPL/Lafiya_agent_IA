@@ -1,0 +1,13 @@
+# Contexte de build minimal : seuls pyproject.toml, uv.lock et app/ servent.
+# Tout le reste est exclu, d'abord pour ne jamais copier de secret dans une
+# image, ensuite pour accélérer le build.
+*
+!pyproject.toml
+!uv.lock
+!app/
+
+# Même dans app/ : caches et fichiers locaux
+**/__pycache__
+**/*.py[cod]
+**/.env
+**/.env.*
