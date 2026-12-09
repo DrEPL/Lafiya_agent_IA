@@ -1,0 +1,4 @@
+# Règles du scan OWASP ZAP baseline (pipeline DevSecOps).
+# Format : identifiant<TAB>IGNORE|INFO|WARN|FAIL<TAB>raison. Toute règle absente
+# reste un avertissement, et un avertissement fait échouer le pipeline.
+10049	IGNORE	Informatif : classe chaque réponse en contenu stockable ou non

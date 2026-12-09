@@ -1,0 +1,22 @@
+# Mises à jour proposées par Dependabot pour ce que le pipeline épingle par
+# empreinte : actions GitHub, images de base du Dockerfile, images Compose.
+# Les dépendances Python restent gérées par uv (uv.lock).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: weekly

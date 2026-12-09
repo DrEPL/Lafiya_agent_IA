@@ -1,0 +1,383 @@
+# ==============================================================================
+# Pipeline DevSecOps de l'API FastAPI Lafiya, à chaque push sur main
+#
+#   1. sast        : analyse statique SonarQube, avec attente du quality gate
+#   2. build-sca   : build de l'image, vulnérabilités et secrets (Trivy)
+#   3-4. dast      : API + Redis + Qdrant + MongoDB démarrés par Docker
+#                    Compose, puis scan OWASP ZAP baseline sur localhost:8000
+#   5. publish     : seulement si 1 à 4 réussissent ; pousse sur GHCR (registre
+#                    privé du dépôt) l'image exacte qui a été scannée, signée
+#   6. staging     : vérifie la signature, déploie sur Fly.io en préproduction,
+#                    puis /ready et ZAP sur l'application déployée
+#   7. production  : après ton approbation (environnement "production"),
+#                    même image, déploiement bleu-vert, puis /ready
+#
+# Durcissement :
+# - chaque action est épinglée par empreinte de commit (les tags de
+#   trivy-action ont été détournés en mars 2026), chaque image par empreinte
+#   sha256 ; Dependabot (.github/dependabot.yml) propose les mises à jour
+# - Trivy et ZAP tournent en conteneurs officiels, pas en actions tierces
+# - seule une image signée par ce workflow est déployée (cosign verify)
+# - jetons Fly.io limités à une application, rangés dans l'environnement
+#   GitHub qui les utilise ; GITHUB_TOKEN en lecture seule par défaut
+#
+# Configuration GitHub (voir docs/deploiement_fly.md) :
+#   secrets du dépôt     : SONAR_TOKEN, SONAR_HOST_URL
+#   environnements       : staging et production, chacun avec le secret
+#                          FLY_API_TOKEN ; production avec relecteur obligatoire
+#   variable du dépôt    : FLY_DEPLOY=true quand les applications Fly.io existent
+# Sans FLY_DEPLOY=true, les étapes 6 et 7 sont ignorées : le pipeline teste
+# et publie sans déployer.
+# ==============================================================================
+
+name: DevSecOps
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: devsecops-${{ github.ref }}
+  cancel-in-progress: false # ne jamais interrompre un déploiement en cours
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  IMAGE_CI: lafiya-api:ci
+  TRIVY_IMAGE: aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+  ZAP_IMAGE: ghcr.io/zaproxy/zaproxy:stable@sha256:d0fa70b1d435b883ed66ab97f8b50a5406dc75e9fbaeef80a8884293c8f9437c
+  FLYCTL_VERSION: 0.5.28
+
+jobs:
+  # ---------------------------------------------------------------------------
+  sast:
+    name: 1. SAST (SonarQube)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # historique complet : attribution des nouveaux problèmes
+          persist-credentials: false
+
+      - name: Analyse SonarQube
+        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+        with:
+          # Le job échoue si le quality gate échoue
+          args: >
+            -Dsonar.qualitygate.wait=true
+            -Dsonar.qualitygate.timeout=300
+
+  # ---------------------------------------------------------------------------
+  build-sca:
+    name: 2. Build & SCA (Trivy)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build de l'image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          tags: ${{ env.IMAGE_CI }}
+          outputs: type=docker,dest=${{ runner.temp }}/image.tar
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          provenance: false
+
+      - name: Vulnérabilités HIGH/CRITICAL corrigeables (bloquant)
+        run: |
+          mkdir -p trivy-reports
+          scan() {
+            docker run --rm \
+              -v "${RUNNER_TEMP}/image.tar:/input/image.tar:ro" \
+              -v "${GITHUB_WORKSPACE}/trivy-reports:/reports" \
+              -v trivy-cache:/root/.cache/ \
+              "$TRIVY_IMAGE" image --input /input/image.tar --no-progress "$@"
+          }
+          # Rapport complet pour l'artefact, puis contrôle bloquant
+          scan --scanners vuln --format json --output /reports/trivy-vuln.json
+          scan --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1
+
+      - name: Secrets dans l'image (bloquant)
+        # Bibliothèques tierces exclues : leurs docstrings contiennent des
+        # exemples pris pour des clés (faux positifs dans le SDK Anthropic)
+        run: |
+          docker run --rm \
+            -v "${RUNNER_TEMP}/image.tar:/input/image.tar:ro" \
+            -v trivy-cache:/root/.cache/ \
+            "$TRIVY_IMAGE" image --input /input/image.tar --no-progress \
+              --scanners secret --skip-dirs /opt/venv --skip-dirs /usr/local/lib \
+              --exit-code 1
+
+      - name: Rapport Trivy
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trivy-reports
+          path: trivy-reports/
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Image pour les jobs suivants
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image
+          path: ${{ runner.temp }}/image.tar
+          retention-days: 1
+
+  # ---------------------------------------------------------------------------
+  dast:
+    name: 3-4. Écosystème Compose, DAST (OWASP ZAP)
+    needs: build-sca
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      API_IMAGE: lafiya-api:ci
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Récupération de l'image scannée
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image
+          path: ${{ runner.temp }}
+
+      - name: Chargement de l'image
+        run: docker load --input "${RUNNER_TEMP}/image.tar"
+
+      - name: Démarrage de l'écosystème (étape 3)
+        run: |
+          # Secret de pseudonymisation jetable, propre à ce run
+          USER_HASH_SECRET="$(openssl rand -hex 32)"
+          echo "::add-mask::${USER_HASH_SECRET}"
+          echo "USER_HASH_SECRET=${USER_HASH_SECRET}" >> "$GITHUB_ENV"
+          export USER_HASH_SECRET
+          docker compose --profile ci up --detach --no-build --wait --wait-timeout 240
+          curl --fail --silent --show-error http://localhost:8000/ready
+
+      - name: Scan OWASP ZAP baseline (étape 4)
+        run: |
+          mkdir -p zap
+          cp .zap/rules.tsv zap/
+          chmod -R 777 zap # ZAP écrit ses rapports sous l'utilisateur zap
+          docker run --rm --network host \
+            -v "${GITHUB_WORKSPACE}/zap:/zap/wrk:rw" \
+            "$ZAP_IMAGE" zap-baseline.py \
+              -t http://localhost:8000 \
+              -c rules.tsv -m 2 \
+              -r zap-report.html -J zap-report.json -w zap-report.md
+          # Code 0 seulement : un avertissement (2) ou un échec (1) bloque
+
+      - name: Journaux des conteneurs
+        if: failure()
+        run: docker compose --profile ci logs --no-color --timestamps
+
+      - name: Rapport ZAP
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: zap-report
+          path: zap/zap-report.*
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Arrêt de l'écosystème
+        if: always()
+        run: docker compose --profile ci down --volumes --remove-orphans
+
+  # ---------------------------------------------------------------------------
+  publish:
+    name: 5. Registry (GHCR, image signée)
+    needs: [sast, build-sca, dast]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write # publication dans GHCR avec GITHUB_TOKEN
+      id-token: write # signature cosign sans clé (OIDC GitHub vers Sigstore)
+    outputs:
+      image: ${{ steps.push.outputs.ref }}
+    steps:
+      - name: Récupération de l'image scannée
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image
+          path: ${{ runner.temp }}
+
+      - name: Chargement de l'image
+        run: docker load --input "${RUNNER_TEMP}/image.tar"
+
+      - name: Connexion à GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push de l'image
+        id: push
+        run: |
+          # Les noms d'images GHCR sont en minuscules
+          repo="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/lafiya-api"
+          for tag in "sha-${GITHUB_SHA::12}" latest; do
+            docker tag "$IMAGE_CI" "${repo}:${tag}"
+            docker push --quiet "${repo}:${tag}"
+          done
+          digest="$(docker inspect --format '{{index .RepoDigests 0}}' "${repo}:sha-${GITHUB_SHA::12}")"
+          echo "ref=${digest}" >> "$GITHUB_OUTPUT"
+
+      - name: Installation de cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Signature et vérification de l'image
+        env:
+          IMAGE_REF: ${{ steps.push.outputs.ref }}
+        run: |
+          # Signature par empreinte, jamais par tag (un tag peut être déplacé)
+          cosign sign --yes "$IMAGE_REF"
+          cosign verify "$IMAGE_REF" \
+            --certificate-identity "${GITHUB_SERVER_URL}/${GITHUB_WORKFLOW_REF}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            > /dev/null
+          echo "Image publiée et signée : ${IMAGE_REF}" >> "$GITHUB_STEP_SUMMARY"
+
+  # ---------------------------------------------------------------------------
+  staging:
+    name: 6. Préproduction Fly.io (signature, déploiement, /ready, ZAP)
+    needs: publish
+    if: vars.FLY_DEPLOY == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    environment:
+      name: staging
+      url: ${{ steps.deploy.outputs.url }}
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Connexion à GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Installation de cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Installation de flyctl
+        uses: superfly/flyctl-actions/setup-flyctl@ed8efb33836e8b2096c7fd3ba1c8afe303ebbff1 # 1.6
+        with:
+          version: ${{ env.FLYCTL_VERSION }}
+
+      - name: Déploiement
+        id: deploy
+        env:
+          CONFIG: fly.staging.toml
+          IMAGE: ${{ needs.publish.outputs.image }}
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: bash .github/scripts/fly-deploy.sh
+
+      - name: Contrôle /ready
+        env:
+          TARGET: ${{ steps.deploy.outputs.url }}
+        run: |
+          curl --fail --silent --show-error --retry 6 --retry-delay 5 --retry-all-errors \
+            "${TARGET}/ready"
+
+      - name: Scan OWASP ZAP baseline sur la préproduction
+        env:
+          TARGET: ${{ steps.deploy.outputs.url }}
+        run: |
+          mkdir -p zap
+          cp .zap/rules.tsv zap/
+          chmod -R 777 zap
+          docker run --rm \
+            -v "${GITHUB_WORKSPACE}/zap:/zap/wrk:rw" \
+            "$ZAP_IMAGE" zap-baseline.py \
+              -t "$TARGET" \
+              -c rules.tsv -m 2 \
+              -r zap-report.html -J zap-report.json -w zap-report.md
+
+      - name: Rapport ZAP
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: zap-report-staging
+          path: zap/zap-report.*
+          if-no-files-found: ignore
+          retention-days: 30
+
+  # ---------------------------------------------------------------------------
+  production:
+    name: 7. Production Fly.io (approbation, bleu-vert, /ready)
+    needs: [publish, staging]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment:
+      name: production # relecteur obligatoire, configuré dans GitHub
+      url: ${{ steps.deploy.outputs.url }}
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Connexion à GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Installation de cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Installation de flyctl
+        uses: superfly/flyctl-actions/setup-flyctl@ed8efb33836e8b2096c7fd3ba1c8afe303ebbff1 # 1.6
+        with:
+          version: ${{ env.FLYCTL_VERSION }}
+
+      - name: Déploiement bleu-vert
+        id: deploy
+        env:
+          CONFIG: fly.toml
+          IMAGE: ${{ needs.publish.outputs.image }}
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: bash .github/scripts/fly-deploy.sh
+
+      - name: Contrôle /ready
+        env:
+          TARGET: ${{ steps.deploy.outputs.url }}
+        run: |
+          curl --fail --silent --show-error --retry 6 --retry-delay 5 --retry-all-errors \
+            "${TARGET}/ready"
