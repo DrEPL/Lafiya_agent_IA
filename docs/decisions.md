@@ -5,6 +5,54 @@ Règle : si la réponse à "pourquoi ce choix ?" n'est pas ici, c'est une dette 
 
 ---
 
+## 2026-12-08 — ADR-028 : Image Docker, environnement Compose, pipeline DevSecOps et déploiement sur Fly.io
+
+**Contexte** : demande du responsable du projet le 2026-12-08 : automatiser et sécuriser l'API à chaque push sur `main`, uniquement avec des conteneurs (Docker Desktop en local, GitHub Actions), sans rien installer sur le poste Windows, puis la déployer sur Fly.io.
+
+**Décision** :
+- **Image** (`Dockerfile`) :
+  - base `python:3.13-alpine` épinglée par empreinte, en deux étapes ;
+  - dépendances installées par `uv sync --frozen` depuis `uv.lock`, avec un cache BuildKit ; vérifié le 2026-12-08, toutes les dépendances ont des paquets précompilés pour musl et le build se passe de compilateur ;
+  - utilisateur `fastapiuser` (UID 10001), code propriété de root et donc en lecture seule, pip retiré, correctifs Alpine appliqués au build ;
+  - Uvicorn sans en-tête `Server`, un processus par conteneur, arrêt propre en 8 s (Fly.io arrête de force 10 s après `SIGTERM`, `kill_timeout`) ; `HEALTHCHECK` sur `/health` par le wget de BusyBox.
+- **Contexte de build** (`.dockerignore`) : liste blanche (`pyproject.toml`, `uv.lock`, `app/`), pour qu'aucun `.env` ni donnée n'entre dans une image.
+- **Compose** (`docker-compose.yml`) :
+  - service `api` aux limites d'une machine Fly.io (512 Mo, 10 s pour s'arrêter), en lecture seule, sans capacité Linux, avec `no-new-privileges` ;
+  - Redis et Qdrant inchangés, et MongoDB jetable dans le profil `ci` ;
+  - tous les ports publiés sur 127.0.0.1 seulement, ce qui change Redis et Qdrant, auparavant joignables depuis le réseau local.
+- **Pipeline** (`.github/workflows/devsecops.yml`) :
+  - SAST SonarQube, qui attend le quality gate, et build exécutés en parallèle ;
+  - Trivy bloque les vulnérabilités HIGH et CRITICAL corrigeables, ainsi que tout secret hors des bibliothèques tierces (leurs docstrings donnent des faux positifs dans le SDK Anthropic) ;
+  - pile Compose puis ZAP baseline : tout avertissement bloque, sauf la règle informative 10049 (`.zap/rules.tsv`) ;
+  - si tout a réussi, l'image exactement scannée (passée en artefact) est publiée dans GHCR, le registre privé du dépôt, avec `GITHUB_TOKEN`, puis signée par empreinte avec cosign sans clé ;
+  - préproduction (`fly.staging.toml`) : vérification de la signature, copie dans le registre de l'application Fly.io, déploiement, puis `/ready` et ZAP sur l'application déployée ;
+  - production (`fly.toml`) : après approbation du responsable du projet (environnement GitHub `production`), même image, déploiement bleu-vert (le trafic ne bascule que si les contrôles de santé des nouvelles machines passent), puis `/ready`.
+- **Fly.io** :
+  - Fly.io ne tire pas de façon fiable une image privée d'un registre externe : l'image est copiée dans `registry.fly.io` juste avant le déploiement ;
+  - rien n'indique que `registry.fly.io` accepte les signatures cosign : la signature reste dans GHCR et chaque déploiement la vérifie, de sorte qu'une image non signée par ce workflow n'est jamais déployée ;
+  - Fly.io n'offre pas d'équivalent à Workload Identity Federation : un jeton de déploiement par application, valable 90 jours, rangé dans l'environnement GitHub qui l'utilise ;
+  - région `cdg` (Paris), la plus proche de Dakar ; production toujours active (webhook), préproduction arrêtée quand personne ne l'appelle ;
+  - mise en place : `docs/deploiement_fly.md`.
+- **Épinglage** : chaque action par empreinte de commit, chaque image du pipeline par empreinte sha256, flyctl par version, parce que les tags de `trivy-action` ont été détournés en mars 2026. Trivy et ZAP tournent dans leurs conteneurs officiels. Dependabot (`.github/dependabot.yml`) propose les mises à jour.
+- **En-têtes de sécurité** : `SecurityHeadersMiddleware` (`X-Content-Type-Options`, `Cross-Origin-Resource-Policy`, `Cache-Control: no-store`) corrige les trois avertissements du premier scan ZAP.
+- **LocalStack**, demandé au départ, est retiré : l'application n'appelle aucun service AWS (décision du responsable du projet le 2026-12-08).
+
+**Conséquences et points d'attention** :
+- **Dépôt public** : les environnements GitHub, leurs secrets et l'approbation obligatoire sont donc disponibles sans offre payante. La signature sans clé inscrit l'identité du workflow dans le journal public Rekor, ce qui ne révèle rien de plus que le dépôt lui-même. Le paquet GHCR reste privé par défaut, sans raison de le publier.
+- **Jetons Fly.io** à renouveler tous les 90 jours.
+- **Périmètre** : le worker Taskiq n'est pas déployé. Une machine Fly.io garde son CPU entre les requêtes, il peut donc y tourner avec la même image (décision à prendre). Redis et l'accès à MongoDB Atlas depuis Fly.io restent à mettre en place.
+- **Vérifié localement le 2026-12-08** :
+  - build, hadolint, actionlint et shellcheck ;
+  - Trivy : aucune vulnérabilité HIGH ou CRITICAL corrigeable, aucun secret ;
+  - pile du profil `ci` démarrée sans `.env`, API à 123 Mo sur 512 ;
+  - ZAP sans aucun avertissement ;
+  - options de flyctl v0.5.28 et syntaxe TOML des deux configurations.
+- **Non vérifié** : `fly config validate` (il exige un compte), SonarQube, GHCR et cosign, les déploiements Fly.io, et une exécution réelle sur GitHub.
+
+**Décideurs** : DrEPL (responsable du projet) (2026-12-08).
+
+---
+
 ## 2026-12-07 — ADR-027 : Interface de validation des documents du corpus
 
 **Contexte** : Le CDC §7.6 interdit de servir un document sans validation par le référent médical. `source_documents` porte un statut, mais :

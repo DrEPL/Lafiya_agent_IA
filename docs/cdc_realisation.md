@@ -24,6 +24,7 @@ Ce document décrit ce qui est réellement construit, pour le comparer au cahier
 | Accusé de lecture et indicateur d'écriture | Réalisé | ADR-025, ADR-026 |
 | Orientation vers des structures de santé (`health_facilities`) | Non réalisé : collection prévue, vide, aucun outil | CDC Q7, Q8 |
 | Interface de validation des documents du corpus | Réalisé, pas encore en service : API (historique, reprise des statuts, recopie dans Qdrant, connexion, documents, extraits, décisions) et front Next.js (connexion, liste, fiche, décision) | ADR-027 |
+| Image Docker, environnement Compose, pipeline DevSecOps (SonarQube, Trivy, ZAP, publication signée), déploiement sur Fly.io | Réalisé, vérifié en local ; pas encore exécuté sur GitHub ni déployé | ADR-028 |
 | Autre interface d'administration | Non réalisé : scripts en ligne de commande | — |
 
 ## 2. Architecture
@@ -35,6 +36,7 @@ Ce document décrit ce qui est réellement construit, pour le comparer au cahier
   - Anthropic Haiku 5.5 pour le français et l'anglais (tri, reformulation, génération, réponses conversationnelles), et pour le tri des messages écrits en wolof qui ne sont pas des questions de santé ;
   - Gemini `gemini-3.5-flash-lite` pour le wolof (tri, reformulation, génération, réponses conversationnelles, traduction des messages standards) (ADR-026) ;
   - ElevenLabs pour la voix : transcription Scribe `scribe_v3`, synthèse `eleven_v4` (ADR-025), uniquement avec des voix africaines : Ropako pour une femme qui l'a indiqué, Bakumba dans tous les autres cas, wolof compris.
+- **Conteneurs, CI et hébergement** : image Alpine non root de l'API, Compose avec Redis, Qdrant et MongoDB de test, pipeline GitHub Actions (SAST, SCA, DAST, image signée dans GHCR), déploiement sur Fly.io en préproduction puis en production bleu-vert après approbation ; actions et images épinglées par empreinte (ADR-028).
 - **Prompts** : tous dans `app/agent/prompts/`, un fichier par usage (tri, réponse, conversation, reformulation, traduction, descriptions des outils) ; version inscrite dans chaque trace de réponse.
 - **Données** : MongoDB Atlas, piloté par Beanie (ADR-002) ; Redis ; Qdrant pour la base vectorielle (embeddings Voyage `voyage-4` en production, Ollama en développement) (ADR-011, ADR-016).
 
@@ -153,6 +155,12 @@ Ce document décrit ce qui est réellement construit, pour le comparer au cahier
   - créer les comptes des validateurs (`scripts.reviewers add`) ;
   - en production, un proxy devant Next.js doit ajouter l'adresse du client en fin de `X-Forwarded-For` (l'API lit la dernière), sans quoi la limite de tentatives de connexion est commune à tous les validateurs ;
   - hébergement du front (Node) à choisir.
+- Pipeline et Fly.io (ADR-028, `docs/deploiement_fly.md`) :
+  - créer les deux applications Fly.io, leurs secrets et leurs jetons, les environnements GitHub et les secrets SonarQube ;
+  - Redis joignable depuis Fly.io et adresses de sortie fixes pour MongoDB Atlas ;
+  - héberger le worker Taskiq (décision à prendre) ;
+  - premier run réel à suivre (SonarQube, GHCR, signature et déploiements non vérifiés en local) ;
+  - jetons Fly.io à renouveler tous les 90 jours.
 - Relecture du wolof par un locuteur : réponses de Gemini, messages standards traduits, accueil.
 - `emergency_contacts` à remplir avec des numéros vérifiés ; `health_facilities` et l'orientation à construire (CDC Q7, Q8).
 - Offres payantes :

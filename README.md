@@ -51,6 +51,16 @@ Assistant WhatsApp d'information et d'orientation sur le **diabète** et l'**hyp
   ```
   Côté front, dans `frontend/` : `npm run typecheck`, `npm run lint`, `npm test` et `npm run build` (voir [`frontend/README.md`](frontend/README.md)).
 
+## Conteneurs, pipeline DevSecOps et Fly.io (ADR-028)
+- Image de l'API : `Dockerfile` (Python Alpine, utilisateur non root `fastapiuser`). Écosystème local complet (API, Redis, Qdrant ; MongoDB Atlas lu dans `.env`) :
+  ```powershell
+  docker compose up -d --build
+  ```
+  Le worker et l'application de validation utilisent la même image avec une autre commande, par exemple `taskiq worker app.tasks.broker:broker app.tasks.process_message --workers 1`.
+- Pipeline `.github/workflows/devsecops.yml`, à chaque push sur `main` : SonarQube, build et Trivy, pile Compose et OWASP ZAP, publication de l'image signée dans GHCR, puis déploiement sur Fly.io : préproduction testée par `/ready` et ZAP, production après approbation, en bleu-vert.
+- Configuration Fly.io : `fly.toml` (production), `fly.staging.toml` (préproduction). Mise en place, secrets et retour à une version précédente : [`docs/deploiement_fly.md`](docs/deploiement_fly.md).
+- Règles du scan ZAP : `.zap/rules.tsv` ; tout avertissement non listé fait échouer le pipeline.
+
 ## Webhook WhatsApp (CDC §5, ADR-019)
 - `GET /webhook` : vérification de l'abonnement par Meta (`hub.challenge` renvoyé si `hub.verify_token` vaut `WHATSAPP_VERIFY_TOKEN`).
 - `POST /webhook` : signature `X-Hub-Signature-256` vérifiée sur le corps brut (403 sinon, et toujours 403 si `WHATSAPP_APP_SECRET` est vide), déduplication `dedup:{wamid}` en `SET NX EX` (7 jours), mise en file Taskiq, puis 200. Si la mise en file échoue, la clé est supprimée et la réponse est 500, pour que Meta renvoie le webhook.
