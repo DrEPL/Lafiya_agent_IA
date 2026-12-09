@@ -1,0 +1,5 @@
+# Fins de ligne Unix forcées : ces fichiers sont exécutés sur Linux (GitHub
+# Actions, conteneurs), même s'ils sont modifiés sous Windows
+*.sh text eol=lf
+Dockerfile text eol=lf
+.github/** text eol=lf
