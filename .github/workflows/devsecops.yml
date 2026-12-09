@@ -179,7 +179,9 @@ jobs:
         run: |
           mkdir -p zap
           cp .zap/rules.tsv zap/
-          chmod -R 777 zap # ZAP écrit ses rapports sous l'utilisateur zap
+          # ZAP écrit ses rapports sous son utilisateur (UID 1000) : droit
+          # d'écriture pour lui seul, pas pour tous (chmod 777)
+          setfacl -m u:1000:rwx zap
           docker run --rm --network host \
             -v "${GITHUB_WORKSPACE}/zap:/zap/wrk:rw" \
             "$ZAP_IMAGE" zap-baseline.py \
@@ -317,7 +319,9 @@ jobs:
         run: |
           mkdir -p zap
           cp .zap/rules.tsv zap/
-          chmod -R 777 zap
+          # ZAP écrit ses rapports sous son utilisateur (UID 1000) : droit
+          # d'écriture pour lui seul, pas pour tous (chmod 777)
+          setfacl -m u:1000:rwx zap
           docker run --rm \
             -v "${GITHUB_WORKSPACE}/zap:/zap/wrk:rw" \
             "$ZAP_IMAGE" zap-baseline.py \
