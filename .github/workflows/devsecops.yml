@@ -75,8 +75,9 @@ jobs:
           enable-cache: true
 
       - name: Dépendances (uv.lock)
-        # Tous les extras : certains tests importent les scripts d'ingestion
-        run: uv sync --frozen --all-extras
+        # Tous les extras : certains tests importent les scripts d'ingestion.
+        # --no-build : paquets précompilés uniquement, aucun script d'installation
+        run: uv sync --frozen --all-extras --no-build
 
       - name: Lint et format (ruff)
         run: |
@@ -84,7 +85,7 @@ jobs:
           uv run --no-sync ruff format --check app tests
 
       - name: Types (ty)
-        run: uvx ty@0.0.100 check app
+        run: uvx --no-build ty@0.0.100 check app
 
       - name: Tests et couverture
         # Tests d'intégration ignorés : ni Redis ni Qdrant dans ce job. Valeurs
