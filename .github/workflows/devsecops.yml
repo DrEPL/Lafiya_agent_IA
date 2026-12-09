@@ -1,7 +1,8 @@
 # ==============================================================================
 # Pipeline DevSecOps de l'API FastAPI Lafiya, à chaque push sur main
 #
-#   1. sast        : analyse statique SonarQube, avec attente du quality gate
+#   1. sast        : ruff, ty, tests avec couverture, puis analyse statique
+#                    SonarQube, avec attente du quality gate
 #   2. build-sca   : build de l'image, vulnérabilités et secrets (Trivy)
 #   3-4. dast      : API + Redis + Qdrant + MongoDB démarrés par Docker
 #                    Compose, puis scan OWASP ZAP baseline sur localhost:8000
@@ -56,9 +57,9 @@ env:
 jobs:
   # ---------------------------------------------------------------------------
   sast:
-    name: 1. SAST (SonarQube)
+    name: 1. Tests & SAST (SonarQube)
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -66,13 +67,42 @@ jobs:
           fetch-depth: 0 # historique complet : attribution des nouveaux problèmes
           persist-credentials: false
 
+      - name: uv et Python
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.7"
+          python-version: "3.13"
+          enable-cache: true
+
+      - name: Dépendances (uv.lock)
+        # Tous les extras : certains tests importent les scripts d'ingestion
+        run: uv sync --frozen --all-extras
+
+      - name: Lint et format (ruff)
+        run: |
+          uv run --no-sync ruff check app tests
+          uv run --no-sync ruff format --check app tests
+
+      - name: Types (ty)
+        run: uvx ty@0.0.100 check app
+
+      - name: Tests et couverture
+        # Tests d'intégration ignorés : ni Redis ni Qdrant dans ce job. Valeurs
+        # de test (pas de .env en CI) pour les réglages lus à l'import
+        env:
+          MONGODB_URI: mongodb://localhost:27017
+          QDRANT_URL: http://localhost:6333
+          QDRANT_API_KEY: ""
+          USER_HASH_SECRET: ci-test-only
+        run: uv run --no-sync pytest -q --cov --cov-report=xml:coverage.xml --cov-report=term
+
       - name: Analyse SonarQube
         uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
         with:
-          # Le job échoue si le quality gate échoue
+          # Le job échoue si le quality gate échoue ; couverture : coverage.xml
           args: >
             -Dsonar.qualitygate.wait=true
             -Dsonar.qualitygate.timeout=300

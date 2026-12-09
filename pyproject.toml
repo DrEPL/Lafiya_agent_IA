@@ -27,6 +27,7 @@ dev = [
     "mypy>=1.13.0",
     "pytest>=8.3.0",
     "pytest-asyncio>=0.24.0",
+    "pytest-cov>=6.0.0",
 ]
 scraper = [
     "beautifulsoup4>=4.12.0",
@@ -60,3 +61,9 @@ ignore = ["B008"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+
+[tool.coverage.run]
+# Couverture de app/ envoyée à SonarQube (job "sast" du pipeline) ; chemins
+# relatifs pour que SonarQube les retrouve dans le dépôt
+source = ["app"]
+relative_files = true
