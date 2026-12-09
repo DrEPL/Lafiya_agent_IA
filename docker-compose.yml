@@ -76,7 +76,7 @@ services:
     # Version fixée, alignée sur qdrant-client (uv.lock) : le client exige
     # le même majeur et au plus une version mineure d'écart. Monter d'une
     # version mineure à la fois pour que Qdrant migre son stockage.
-    image: qdrant/qdrant:v1.20.2
+    image: qdrant/qdrant:v1.20.3
     container_name: lafiya_qdrant
     restart: unless-stopped
     ports:
