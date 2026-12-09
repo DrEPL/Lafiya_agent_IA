@@ -112,16 +112,33 @@ Un secret d'environnement n'est remis qu'au job qui déclare cet environnement, 
 
 Le pipeline ne se déclenche que sur un push sur `main`, jamais sur une pull request venue d'un fork : ces secrets ne sont pas exposés aux contributions extérieures.
 
-## 5. Connexions sortantes
+## 5. Redis (Upstash) et Qdrant de production
 
-Avant que `/ready` réponde sur Fly.io :
-- **Redis** : il en faut un joignable depuis Fly.io, par exemple Upstash Redis créé par `Invoke-Fly redis create` ; son adresse va dans le secret `REDIS_URL`.
-- **MongoDB Atlas** : pour garder une liste d'accès stricte, donne à chaque application des adresses de sortie fixes, puis ajoute l'IPv4 affichée dans Atlas (Network Access) :
+**Redis** : une base Upstash **par application**. La préproduction et la production utilisent la même file Taskiq (`TASKIQ_QUEUE_NAME`) : avec une base commune, la préproduction consommerait les messages de la production.
+- Création, au choix :
+  - par Fly.io, facturé par Fly.io ; l'adresse n'est joignable que depuis tes applications Fly.io. La commande affiche l'adresse de connexion (`redis://default:…`) à la fin :
 
-  ```powershell
-  Invoke-Fly ips allocate-egress --app lafiya-api --region cdg --yes
-  ```
-  Même commande avec `--app lafiya-api-staging`. Les nouvelles adresses s'appliquent en 5 à 10 minutes.
+    ```powershell
+    Invoke-Fly redis create --org personal --name lafiya-redis-prod --region cdg --disable-eviction --enable-prodpack=false --no-replicas
+    ```
+    Même commande avec `--name lafiya-redis-staging` pour la préproduction.
+  - sur https://console.upstash.com : base en Europe (Francfort ou Irlande), joignable depuis Internet avec son mot de passe.
+- Laisser l'éviction **désactivée** : comme `noeviction` en local, aucune tâche en file ni clé de déduplication ne doit être effacée faute de place.
+- L'adresse fournie (`redis://…` par Fly.io, `rediss://…` chiffrée par Upstash) va dans le secret `REDIS_URL` de l'application ; rien ne change dans le code. En local, `.env` garde `redis://localhost:6379/0`.
+- Coût : le worker interroge la file toutes les 2 secondes même sans message (`XREADGROUP` bloquant), soit environ 1,3 million de commandes par mois et par worker. À comparer entre l'offre à l'usage et une offre à prix fixe.
+
+**Qdrant** : l'application choisit son Qdrant ainsi : `QDRANT_LOCAL_URL` s'il est renseigné, sinon `QDRANT_URL` avec `QDRANT_API_KEY`.
+- Sur Fly.io : `QDRANT_URL` et `QDRANT_API_KEY` = ceux du cluster de production, et **jamais** `QDRANT_LOCAL_URL`. La préproduction peut pointer vers ton cluster de développement.
+- En local : `.env` garde `QDRANT_LOCAL_URL`, qui l'emporte sur `QDRANT_URL`.
+- Clé de l'API : l'API et le worker ne font que lire. Si Qdrant Cloud le permet sur ton cluster, crée une clé en lecture seule pour Fly.io et garde la clé en écriture pour l'ingestion.
+- Le cluster de production doit contenir le corpus : lancer l'ingestion contre lui, depuis ton poste. Comme `QDRANT_LOCAL_URL` de `.env` l'emporte, mets cette ligne en commentaire le temps de l'ingestion, avec dans `.env` l'URL et la clé en écriture du cluster de production, puis rétablis-la. L'ingestion se termine par la réconciliation des statuts (`scripts.sync_statuses`) : seuls les documents validés seront servis.
+
+**MongoDB Atlas** : pour garder une liste d'accès stricte, donne à chaque application des adresses de sortie fixes, puis ajoute l'IPv4 affichée dans Atlas (Network Access) :
+
+```powershell
+Invoke-Fly ips allocate-egress --app lafiya-api --region cdg --yes
+```
+Même commande avec `--app lafiya-api-staging`. Les nouvelles adresses s'appliquent en 5 à 10 minutes.
 
 ## 6. Revenir à une version précédente
 
