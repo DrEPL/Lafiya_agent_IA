@@ -19,7 +19,7 @@ from app.api.webhook import router as webhook_router
 from app.core.config import get_settings
 from app.core.database import init_database
 from app.core.logging import event_logger
-from app.core.middleware import RequestLoggingMiddleware
+from app.core.middleware import RequestLoggingMiddleware, SecurityHeadersMiddleware
 from app.core.redis import create_redis_client
 from app.models.schemas import LogSource
 from app.tasks.broker import broker
@@ -67,6 +67,7 @@ app = FastAPI(
 )
 
 app.add_middleware(RequestLoggingMiddleware)
+app.add_middleware(SecurityHeadersMiddleware)
 
 # Inclusion des routeurs
 app.include_router(health_router)
