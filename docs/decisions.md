@@ -32,6 +32,7 @@ Règle : si la réponse à "pourquoi ce choix ?" n'est pas ici, c'est une dette 
   - rien n'indique que `registry.fly.io` accepte les signatures cosign : la signature reste dans GHCR et chaque déploiement la vérifie, de sorte qu'une image non signée par ce workflow n'est jamais déployée ;
   - Fly.io n'offre pas d'équivalent à Workload Identity Federation : un jeton de déploiement par application, valable 90 jours, rangé dans l'environnement GitHub qui l'utilise ;
   - région `cdg` (Paris), la plus proche de Dakar ; production toujours active (webhook), préproduction arrêtée quand personne ne l'appelle ;
+  - une machine par application (`--ha=false`) : le quota de départ de l'organisation est de 3 machines (vérifié le 2026-12-09), que le bleu-vert double le temps du déploiement ;
   - mise en place : `docs/deploiement_fly.md`.
 - **Épinglage** : chaque action par empreinte de commit, chaque image du pipeline par empreinte sha256, flyctl par version, parce que les tags de `trivy-action` ont été détournés en mars 2026. Trivy et ZAP tournent dans leurs conteneurs officiels. Dependabot (`.github/dependabot.yml`) propose les mises à jour.
 - **En-têtes de sécurité** : `SecurityHeadersMiddleware` (`X-Content-Type-Options`, `Cross-Origin-Resource-Policy`, `Cache-Control: no-store`) corrige les trois avertissements du premier scan ZAP.

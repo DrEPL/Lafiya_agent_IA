@@ -29,7 +29,10 @@ docker tag "$IMAGE" "$target"
 flyctl auth docker
 docker push --quiet "$target"
 
-flyctl deploy --config "$CONFIG" --image "$target" --wait-timeout 5m
+# Une seule machine par application (--ha=false) : sans cela, le premier
+# déploiement en crée deux, et le quota de départ de Fly.io (3 machines par
+# organisation) serait dépassé, le bleu-vert doublant aussi les machines
+flyctl deploy --config "$CONFIG" --image "$target" --ha=false --wait-timeout 5m
 
 echo "url=https://${app}.fly.dev" >> "$GITHUB_OUTPUT"
 echo "${app} : ${target} déployée (${IMAGE})" >> "$GITHUB_STEP_SUMMARY"
