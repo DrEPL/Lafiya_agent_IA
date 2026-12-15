@@ -11,7 +11,8 @@ Déroulé :
 - Historique (§2.5, ADR-024) : les derniers échanges récents sont relus dans
   conversation_turns et transmis au graphe. Un échec de lecture n'empêche
   pas la réponse, qui part alors sans contexte.
-- K2 à K7 : graphe LangGraph (app/agent/graph.py).
+- K2 à K7 : graphe LangGraph (app/agent/graph.py), tracé dans LangFuse si
+  les clés sont renseignées (ADR-029).
 - K8 : trace de réponse (answer_traces, sans texte), message reçu et réponses
   envoyées ajoutés à l'historique (numéros et adresses e-mail masqués, rien
   après STOP, qui archive l'historique), état final, clé de déduplication à
@@ -150,8 +151,13 @@ async def handle_message(wamid: str, user_hash: str, message_type: str, ctx: Wor
             "llm_usage": [],
             "timings": {},
         }
+        config = (
+            ctx.tracer.graph_config(wamid, user_hash, [message_type])
+            if ctx.tracer is not None
+            else {}
+        )
         graph_started = time.perf_counter()
-        result = cast(AgentState, await ctx.agent.ainvoke(initial))
+        result = cast(AgentState, await ctx.agent.ainvoke(initial, config=config))
         event_logger.emit(
             "langgraph_completed",
             message_id=wamid,

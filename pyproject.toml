@@ -19,6 +19,7 @@ dependencies = [
     "httpx>=0.28.0",
     "elevenlabs>=2.81.0",
     "google-genai>=3.7.0",
+    "langfuse>=3",
 ]
 
 [project.optional-dependencies]

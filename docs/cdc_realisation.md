@@ -25,6 +25,7 @@ Ce document décrit ce qui est réellement construit, pour le comparer au cahier
 | Orientation vers des structures de santé (`health_facilities`) | Non réalisé : collection prévue, vide, aucun outil | CDC Q7, Q8 |
 | Interface de validation des documents du corpus | Réalisé, pas encore en service : API (historique, reprise des statuts, recopie dans Qdrant, connexion, documents, extraits, décisions) et front Next.js (connexion, liste, fiche, décision) | ADR-027 |
 | Image Docker, environnement Compose, pipeline DevSecOps (SonarQube, Trivy, ZAP, publication signée), déploiement sur Fly.io | Réalisé, vérifié en local ; pas encore exécuté sur GitHub ni déployé | ADR-028 |
+| Traces LangFuse (Cloud UE) des exécutions du graphe, contenu en clair, numéro masqué | Réalisé ; vrais messages tracés le 2026-12-15 ; le `wamid`, qui encode le numéro, n'est pas masqué | ADR-029 |
 | Autre interface d'administration | Non réalisé : scripts en ligne de commande | — |
 
 ## 2. Architecture
@@ -90,11 +91,13 @@ Ce document décrit ce qui est réellement construit, pour le comparer au cahier
 | Profil (langue détectée, langue choisie, genre déclaré, consentement) | `user_profiles` | Supprimé par STOP |
 | Traces de réponse (extraits, scores, modèles, tokens, garde-fou), sans texte | `answer_traces` | Sans limite |
 | Événements, sans texte | `logs` | 30 jours (TTL) |
+| Traces du graphe : messages, historique, extraits, prompts et réponses en clair, numéro masqué | LangFuse Cloud (UE), si les clés sont renseignées | Selon l'offre LangFuse (ADR-029) |
 
-- **Fournisseurs (sous-traitants à recenser)** : Meta, Anthropic, Google (Gemini, offre payante nécessaire), ElevenLabs (conserve audio et transcriptions ; rétention nulle réservée à l'offre entreprise), Voyage AI, MongoDB Atlas, Qdrant Cloud.
+- **Fournisseurs (sous-traitants à recenser)** : Meta, Anthropic, Google (Gemini, offre payante nécessaire), ElevenLabs (conserve audio et transcriptions ; rétention nulle réservée à l'offre entreprise), Voyage AI, MongoDB Atlas, Qdrant Cloud, LangFuse (ADR-029).
 - **Écarts au CDC** :
   - §8.2 : conservation de l'historique sans limite au lieu d'une rétention courte ;
-  - §2.1 et §10.4 : STOP archive l'historique au lieu de le supprimer. Le droit à l'effacement est à examiner (ADR-024).
+  - §2.1 et §10.4 : STOP archive l'historique au lieu de le supprimer. Le droit à l'effacement est à examiner (ADR-024) ;
+  - §8.1 et §10.4 : le texte des échanges part en clair chez LangFuse (ADR-029).
 
 ## 6. Corpus
 
@@ -123,10 +126,11 @@ Ce document décrit ce qui est réellement construit, pour le comparer au cahier
 
 - **Variables** : dans `.env`, sur le modèle de `.env.example`, qui liste toutes les variables lues par l'application (`app/core/config.py`), avec des valeurs d'exemple pour les secrets.
 - **Front de validation** : `frontend/.env.example` liste `REVIEW_API_URL`, l'adresse de l'API de validation, lue au build (ADR-027).
-- **Clés externes** : Anthropic, Voyage, Qdrant, MongoDB, Meta, ElevenLabs et Gemini.
+- **Clés externes** : Anthropic, Voyage, Qdrant, MongoDB, Meta, ElevenLabs, Gemini et LangFuse.
 - **Comportement sans clé** :
   - sans clé ElevenLabs, une note vocale reçoit « format non pris en charge » ;
-  - sans clé Gemini, le wolof est répondu en français, et une note vocale en wolof reçoit « message vocal non compris ».
+  - sans clé Gemini, le wolof est répondu en français, et une note vocale en wolof reçoit « message vocal non compris » ;
+  - sans clés LangFuse, rien n'est tracé.
 
 ## 9. Écarts au CDC de départ
 
@@ -141,6 +145,7 @@ Ce document décrit ce qui est réellement construit, pour le comparer au cahier
 | §6.3 | Seuil de pertinence 0,72 | 0,50 provisoire | 020 |
 | §4.1 | Embeddings OpenAI | Voyage AI | 016 |
 | — | Messages écrits seulement | Notes vocales (ElevenLabs) | 025 |
+| §8.1, §10.4, Q14, Q15 | Traces LangFuse avec contenu masqué ou service auto-hébergé | LangFuse Cloud UE, contenu en clair, numéro masqué | 029 |
 | — | Un seul modèle (Haiku) | Haiku pour le français et l'anglais, Gemini pour les réponses en wolof | 026 |
 
 ## 10. Points ouverts
@@ -166,6 +171,7 @@ Ce document décrit ce qui est réellement construit, pour le comparer au cahier
 - Offres payantes :
   - ElevenLabs : offre Starter active depuis le 2026-12-04 (voix Ropako et Bakumba utilisables) ; vérifier que son usage commercial couvre la mise en service ;
   - Gemini, pour que les contenus ne soient pas réutilisés.
-- Cadre légal : recensement des sous-traitants, droit à l'effacement de l'historique, consentement aux notes vocales.
+- LangFuse (ADR-029) : tracer Gemini et le script d'évaluation, ajouter les clés au worker une fois son hébergement décidé.
+- Cadre légal : recensement des sous-traitants (dont LangFuse et la durée de conservation de ses traces), droit à l'effacement de l'historique, consentement aux notes vocales.
 - Mesures à faire : latence des notes vocales (de 20 à 65 s observées le 2026-12-03), qualité de la reconnaissance du wolof par Scribe, recalibrage du seuil RAG.
 - Mise en service : hébergement, tunnel permanent, surveillance.

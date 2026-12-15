@@ -5,6 +5,29 @@ Règle : si la réponse à "pourquoi ce choix ?" n'est pas ici, c'est une dette 
 
 ---
 
+## 2026-12-14 — ADR-029 : Traces LangFuse des exécutions du graphe
+
+**Contexte** : le CDC retient LangFuse pour les traces d'appels LLM (§4.1, §9.9), mais laissait ouvertes la région et le mode d'hébergement (Q14, Q15) ainsi que le sort du contenu des messages (§10). L'intégration avait été reportée (ADR-022) faute de décision et d'accord sur la dépendance.
+
+**Décision** (responsable du projet, 2026-12-14) :
+- **Hébergement** : LangFuse Cloud, région UE (`https://cloud.langfuse.com`). L'auto-hébergement (Postgres, ClickHouse, Redis, S3) ne tient pas sur la machine Fly.io de 1 Go.
+- **Contenu** : envoyé en clair (messages, historique, extraits, prompts, réponses, appels d'outils), pour déboguer et évaluer. Seul le numéro de téléphone est masqué : les clés `to_number` et `from_number` sont remplacées par `[numéro masqué]` à toute profondeur, par la fonction `mask` du SDK.
+- **Dépendance** : SDK `langfuse` (5.x, fondé sur OpenTelemetry), accord du responsable le 2026-12-14.
+- **Branchement** (`app/core/tracing.py`) : le worker crée un client au démarrage et passe un `CallbackHandler` LangChain au graphe à chaque message. Une trace `lafiya_message` par message, avec utilisateur et session égaux au pseudonyme `user_hash`, l'étiquette du type de message et le `wamid` en métadonnée. Le client envoie les dernières traces à l'arrêt du worker.
+- **Désactivation** : sans `LANGFUSE_PUBLIC_KEY` et `LANGFUSE_SECRET_KEY`, aucun client n'est créé et le graphe s'exécute sans callback. `LANGFUSE_ENVIRONMENT` (dev, eval, production) sépare les traces.
+
+**Conséquences** :
+- Écart au CDC §8.1 et §10.4 : des textes de santé pseudonymes, mais pas anonymes (noms, lieux, numéros saisis dans un message), partent chez un sous-traitant de plus. À ajouter au recensement des sous-traitants, avec sa durée de conservation, et à couvrir par l'information des utilisateurs avant toute mise en service.
+- Le `wamid` de Meta encode en base64 le numéro de l'expéditeur ; il part en clair dans les traces (métadonnée, entrée et sortie du graphe). Constaté le 2026-12-15 sur une trace réelle ; le responsable du projet a choisi de ne pas le masquer. Le même `wamid` est stocké dans MongoDB (`logs`, `inbound_messages`, `answer_traces`, `conversation_turns`) et dans les clés Redis (écart au CDC §10.4, antérieur à cet ADR).
+- Les appels Gemini (wolof, `google-genai`), ElevenLabs et Voyage ne passent pas par LangChain et ne sont pas tracés ; seuls leurs effets sur l'état du graphe apparaissent.
+- Le script d'évaluation (`tests/eval/run_eval.py`) n'est pas encore tracé.
+- Les traces MongoDB (`answer_traces`, `logs`) restent la référence sans texte ; LangFuse ne les remplace pas.
+- Vérifié : 4 tests, dont une exécution complète du graphe avec le vrai SDK et des spans capturés en mémoire (message présent, numéro absent). Le 2026-12-15, une trace de test envoyée par `Tracer` au projet LangFuse Cloud UE a été relue par l'API : texte présent, numéro remplacé par le masque. Le même jour, deux vrais messages (document, note vocale) ont été tracés de bout en bout : nœuds du graphe, appels Haiku avec tokens et coût, `to_number` masqué.
+
+**Décideurs** : DrEPL.
+
+---
+
 ## 2026-12-08 — ADR-028 : Image Docker, environnement Compose, pipeline DevSecOps et déploiement sur Fly.io
 
 **Contexte** : demande du responsable du projet le 2026-12-08 : automatiser et sécuriser l'API à chaque push sur `main`, uniquement avec des conteneurs (Docker Desktop en local, GitHub Actions), sans rien installer sur le poste Windows, puis la déployer sur Fly.io.

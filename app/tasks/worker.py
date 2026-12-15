@@ -2,7 +2,8 @@
 
 Le contexte regroupe Redis, MongoDB (via Beanie), le client HTTP partagé
 (Voyage, API Graph de Meta), Qdrant, le LLM, les services des notes vocales
-(ElevenLabs, Gemini pour le wolof, ADR-025) et le graphe compilé.
+(ElevenLabs, Gemini pour le wolof, ADR-025), le graphe compilé et le client
+LangFuse (ADR-029).
 """
 
 from dataclasses import dataclass
@@ -16,6 +17,7 @@ from qdrant_client import AsyncQdrantClient
 from app.agent.graph import Agent, build_agent
 from app.agent.state import AgentDeps, AgentStore, Sender
 from app.core.config import Settings
+from app.core.tracing import Tracer
 from app.models.schemas import MessageState
 from app.services.embeddings import QueryEmbedder
 from app.services.llm import LlmService
@@ -57,6 +59,7 @@ class WorkerContext:
     store: WorkerStore
     agent: Agent
     sender: Sender
+    tracer: Tracer | None = None
     http: httpx.AsyncClient | None = None
     qdrant: AsyncQdrantClient | None = None
 
@@ -90,6 +93,7 @@ def create_worker_context(settings: Settings, redis: aioredis.Redis) -> WorkerCo
         store=store,
         agent=build_agent(deps),
         sender=sender,
+        tracer=Tracer(settings),
         http=http,
         qdrant=qdrant,
     )
@@ -116,7 +120,9 @@ def _voice_services(
 
 
 async def close_worker_context(context: WorkerContext) -> None:
-    """Ferme les clients HTTP et Qdrant."""
+    """Envoie les dernières traces, puis ferme les clients HTTP et Qdrant."""
+    if context.tracer is not None:
+        context.tracer.shutdown()
     if context.http is not None:
         await context.http.aclose()
     if context.qdrant is not None:

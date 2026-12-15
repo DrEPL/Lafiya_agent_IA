@@ -119,7 +119,10 @@ class Settings(BaseSettings):
     # Observabilité LangFuse (§4.1, §9.9)
     LANGFUSE_PUBLIC_KEY: str = Field(default="")
     LANGFUSE_SECRET_KEY: str = Field(default="")
+    # Région UE de LangFuse Cloud (ADR-029) ; région US : https://us.cloud.langfuse.com
     LANGFUSE_HOST: str = "https://cloud.langfuse.com"
+    # Environnement affiché dans LangFuse (dev, eval, production) ; vide : non transmis
+    LANGFUSE_ENVIRONMENT: str = ""
 
     # Paramètres RAG & Rate Limiting (§6.3, §10.5)
     RAG_TOP_K: int = 4
@@ -150,6 +153,11 @@ class Settings(BaseSettings):
     LOG_BUFFER_SIZE: int = 50
     LOG_FLUSH_INTERVAL: int = 5
     LOG_RETENTION_DAYS: int = 30
+
+    @property
+    def langfuse_enabled(self) -> bool:
+        """Traces LangFuse actives : les deux clés sont renseignées (ADR-029)."""
+        return bool(self.LANGFUSE_PUBLIC_KEY and self.LANGFUSE_SECRET_KEY)
 
     @property
     def voice_available(self) -> bool:

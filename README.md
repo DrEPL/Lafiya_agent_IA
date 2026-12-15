@@ -17,6 +17,7 @@ Assistant WhatsApp d'information et d'orientation sur le **diabète** et l'**hyp
 - **Prompts** : tous dans [`app/agent/prompts/`](app/agent/prompts/), un fichier par usage (tri, réponse, conversation, reformulation, traduction vers le wolof, descriptions des outils). `PROMPT_VERSION`, dans `__init__.py`, change à chaque modification d'un prompt.
 - **Stockage opérationnel & Logs** : MongoDB Atlas piloté par Beanie 2.x sur le client asynchrone PyMongo (index TTL sur les événements). Collections : `logs`, `inbound_messages`, `user_profiles`, `answer_traces`, `conversation_turns`, `source_documents`, `document_reviews`, `reviewers`, `ingestion_runs`, `health_facilities`, `emergency_contacts`.
 - **Cache & Déduplication** : Redis (TTL 7 jours sur les wamid).
+- **Observabilité** (ADR-029) : LangFuse Cloud, région UE. Une trace par message traité par le worker, avec le contenu en clair et le numéro de téléphone masqué. Rien n'est tracé sans `LANGFUSE_PUBLIC_KEY` et `LANGFUSE_SECRET_KEY`.
 - **Base Vectorielle RAG** : collection `lafiya_corpus_who`.
   - Production : Qdrant Cloud, embeddings Voyage AI `voyage-4` (1 024 dimensions). Anthropic ne fournit pas d'embeddings. Voir ADR-016.
   - Développement : Qdrant local (Docker Compose, image `qdrant/qdrant:v1.20.2` alignée sur `qdrant-client`, voir ADR-018), embeddings Ollama `nomic-embed-text` (768 dimensions) ou Voyage AI. Voir ADR-011.
