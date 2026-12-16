@@ -95,7 +95,7 @@ services:
 
   mongo:
     # MongoDB jetable du pipeline CI, sans port publié ni données conservées
-    image: mongo:8
+    image: mongo:9
     profiles: ["ci"]
     healthcheck:
       test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
