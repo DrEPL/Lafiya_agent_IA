@@ -16,7 +16,8 @@ Ce document décrit ce qui est réellement construit, pour le comparer au cahier
 | Réponses courtes pour le grand public (2 ou 3 phrases, 60 mots au plus, mots de tous les jours) | Réalisé, mesuré sur six questions | ADR-030 |
 | Messages écrits en wolof | Réalisé, traités par Gemini, réponses non validées | ADR-026 |
 | Notes vocales en français, en anglais et en wolof, réponses en note vocale | Réalisé | ADR-025, ADR-026 |
-| Réponse en note vocale à un message écrit, sur demande explicite | Réalisé | ADR-026 |
+| Réponse en note vocale à un message écrit, sur demande explicite | Réalisé ; la demande vaut pour les messages suivants, jusqu'à une demande d'écrit | ADR-026, ADR-031 |
+| Langue de réponse demandée par écrit ou à l'oral, retenue pour les messages suivants | Réalisé, pas encore vérifié sur WhatsApp | ADR-031 |
 | Urgence, détresse, demande de médicament : réponses standards et numéros vérifiés | Réalisé ; `emergency_contacts` encore vide | ADR-007, ADR-020 |
 | Intentions conversationnelles (remerciement, prise de congé, hésitation…) | Réalisé, réponses générées | ADR-026 |
 | Mémoire conversationnelle (3 derniers échanges de moins de 24 h) | Réalisé | ADR-024 |

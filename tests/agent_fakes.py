@@ -467,14 +467,21 @@ class FakeStore:
                 is_new=False,
                 chosen_language=profile.get("chosen_language"),
                 gender=profile.get("gender"),
+                voice_replies=bool(profile.get("voice_replies")),
             )
         self.profiles[user_hash] = {"language": None}
         return ProfileInfo(language=None, is_new=True)
 
     async def save_user_profile(
-        self, user_hash: str, gender: str | None, chosen_language: str | None
+        self,
+        user_hash: str,
+        gender: str | None,
+        chosen_language: str | None,
+        voice_replies: bool | None = None,
     ) -> list[str]:
         profile = self.profiles.setdefault(user_hash, {"language": None})
+        if voice_replies is not None:
+            profile["voice_replies"] = voice_replies
         fields = []
         if gender in PROFILE_GENDERS:
             profile["gender"] = gender
@@ -482,6 +489,8 @@ class FakeStore:
         if chosen_language in PROFILE_LANGUAGES:
             profile["chosen_language"] = chosen_language
             fields.append("chosen_language")
+        if voice_replies is not None:
+            fields.append("voice_replies")
         return sorted(fields)
 
     async def touch_profile(self, user_hash: str, language: str | None) -> None:

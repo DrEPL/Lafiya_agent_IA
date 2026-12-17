@@ -150,7 +150,11 @@ class EvalStore:
         return 0
 
     async def save_user_profile(
-        self, user_hash: str, gender: str | None, chosen_language: str | None
+        self,
+        user_hash: str,
+        gender: str | None,
+        chosen_language: str | None,
+        voice_replies: bool | None = None,
     ) -> list[str]:
         return []
 

@@ -5,6 +5,30 @@ Règle : si la réponse à "pourquoi ce choix ?" n'est pas ici, c'est une dette 
 
 ---
 
+## 2026-12-17 — ADR-031 : Choix de langue et de vocal retenus d'un message à l'autre
+
+**Contexte** : retour du responsable du projet le 2026-12-17. À l'écrit, « Réponds-moi en wolof stp » recevait une réponse en français, qui disait même « Je ne peux malheureusement pas répondre en wolof ». Une demande de réponse vocale ne valait que pour le message qui la contenait. Seul l'outil `save_user_profile`, proposé pour les notes vocales, et le tri de Gemini pour les messages en wolof enregistraient une langue. Le tri de Haiku ne reconnaissait aucune demande de langue, et aucune préférence de vocal n'était conservée.
+
+**Décision** (responsable du projet, 2026-12-17) :
+- Le tri de Haiku renvoie deux nouveaux champs : `language_requested` (« fr », « en » ou « wo », demande explicite seulement) et `text_requested` (réponses écrites demandées). `voice_requested` existait déjà. Le tri de Gemini reçoit aussi `text_requested`.
+- `app/agent/nodes/choices.py` enregistre ces demandes dans le profil et les applique au message en cours :
+  - la langue va dans `chosen_language` ;
+  - le vocal va dans le nouveau champ `voice_replies` de `user_profiles` : `true` après une demande de vocal, `false` après une demande d'écrit.
+- Au message suivant, le worker relit ces choix. La réponse suit la langue choisie, traduite en wolof par Gemini si besoin. Elle part en note vocale tant que la personne n'a pas demandé l'écrit.
+- Une demande seule, hors sujet de santé (« Answer in English please »), va vers la branche conversationnelle, qui confirme que c'est noté au lieu de recadrer.
+- Les prompts de réponse et de conversation interdisent de dire qu'une langue est impossible ou de commenter le format.
+- Le choix n'est jamais déduit de la langue parlée : seule une demande explicite compte.
+
+**Conséquences** :
+- Un appel MongoDB de plus, seulement pour un message qui contient une demande. En cas d'échec, le choix vaut pour le message en cours, et l'échec est journalisé.
+- Une note vocale reçoit toujours une réponse vocale. La personne peut demander l'écrit avec l'outil d'envoi, comme avant.
+- Vérifié : 6 tests (langue retenue, passage à l'anglais, vocal retenu puis annulé, vocal demandé en wolof, demande seule, prompts) ; 393 tests au total. Sur six messages, le vrai Haiku remplit les champs comme attendu : le message des testeurs donne « wo », « Je parle wolof et français » ne donne rien.
+- Pas encore vérifié de bout en bout sur WhatsApp.
+
+**Décideurs** : DrEPL.
+
+---
+
 ## 2026-12-17 — ADR-030 : Réponses courtes, pour le grand public
 
 **Contexte** : retour des testeurs, rapporté par le responsable du projet le 2026-12-17 : les réponses sont trop techniques, trop académiques, et s'adressent à des professionnels de santé plutôt qu'au public. Sur six questions courantes, les réponses écrites faisaient de 70 à 104 mots, citaient « les documents de l'OMS » ou « les extraits », et employaient des termes comme « glycémie », « neuropathie » ou « cardiopathie coronarienne ».

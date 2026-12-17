@@ -142,6 +142,7 @@ async def handle_message(wamid: str, user_hash: str, message_type: str, ctx: Wor
             "profile_language": profile_language,
             "chosen_language": profile.chosen_language,
             "gender": profile.gender,
+            "voice_preferred": profile.voice_replies,
             "media_id": payload.get("media_id"),
             "media_mime": payload.get("media_mime"),
             "input_mode": "text",

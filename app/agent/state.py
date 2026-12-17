@@ -85,6 +85,8 @@ class AgentState(TypedDict, total=False):
     # Note vocale (ADR-025)
     input_mode: str  # "text" ou "voice"
     voice_requested: bool  # réponse en note vocale demandée explicitement (ADR-026)
+    text_requested: bool  # réponses écrites demandées explicitement (ADR-031)
+    voice_preferred: bool  # réponses vocales demandées précédemment (ADR-031)
     media_id: str | None  # identifiant du média chez Meta, jamais l'audio
     media_mime: str | None
     voice_language: str | None  # langue parlée : "fr", "en" ou "wo"
@@ -261,7 +263,11 @@ class AgentStore(Protocol):
     async def delete_user_data(self, user_hash: str) -> dict[str, int]: ...
 
     async def save_user_profile(
-        self, user_hash: str, gender: str | None, chosen_language: str | None
+        self,
+        user_hash: str,
+        gender: str | None,
+        chosen_language: str | None,
+        voice_replies: bool | None = None,
     ) -> list[str]: ...
 
 

@@ -84,6 +84,12 @@ class TriageResult(BaseModel):
     voice_requested: bool = Field(
         default=False, description="Réponse en note vocale demandée explicitement"
     )
+    text_requested: bool = Field(
+        default=False, description="Réponses écrites demandées explicitement, plus de vocal"
+    )
+    language_requested: Literal["fr", "en", "wo"] | None = Field(
+        default=None, description="Langue de réponse demandée explicitement, sinon null"
+    )
     question: str | None = Field(
         default=None, description="Relance réécrite en question autonome, sinon null"
     )

@@ -63,6 +63,7 @@ class ProfileInfo:
     is_new: bool
     chosen_language: str | None = None  # choix exprimé (ADR-025)
     gender: str | None = None  # choix exprimé, pour l'accord des réponses (ADR-025)
+    voice_replies: bool = False  # réponses vocales demandées et pas annulées (ADR-031)
 
 
 @dataclass(frozen=True)
@@ -167,6 +168,7 @@ class MongoStore:
                 is_new=False,
                 chosen_language=profile.chosen_language,
                 gender=profile.gender,
+                voice_replies=bool(profile.voice_replies),
             )
         try:
             await UserProfile(user_hash=user_hash, consent_at=utcnow()).insert()
@@ -175,9 +177,14 @@ class MongoStore:
         return ProfileInfo(language=None, is_new=True)
 
     async def save_user_profile(
-        self, user_hash: str, gender: str | None, chosen_language: str | None
+        self,
+        user_hash: str,
+        gender: str | None,
+        chosen_language: str | None,
+        voice_replies: bool | None = None,
     ) -> list[str]:
-        """Enregistre les choix exprimés par l'utilisateur (outil save_user_profile).
+        """Enregistre les choix exprimés par l'utilisateur (outil save_user_profile,
+        demandes reconnues au triage, ADR-031).
 
         Returns:
             Noms des champs enregistrés (jamais leurs valeurs, pour les logs).
@@ -187,6 +194,8 @@ class MongoStore:
             update["gender"] = gender
         if chosen_language in PROFILE_LANGUAGES:
             update["chosen_language"] = chosen_language
+        if voice_replies is not None:
+            update["voice_replies"] = voice_replies
         if update:
             await UserProfile.find_one(UserProfile.user_hash == user_hash).update({"$set": update})
         return sorted(update)

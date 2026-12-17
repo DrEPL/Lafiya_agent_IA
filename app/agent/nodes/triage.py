@@ -22,12 +22,18 @@ Langue de réponse : choix explicite de l'utilisateur, sinon langue du message.
 import time
 
 from app.agent.messages import response_language
+from app.agent.nodes.choices import remember_choices
 from app.agent.nodes.common import add_timing, log_llm_call, log_step_failure
 from app.agent.safety import check_message
 from app.agent.state import AgentDeps, AgentState, Route
 from app.core.logging import event_logger
 from app.models.schemas import LogLevel
 from app.services.llm import SOCIAL_INTENTS, TriageResult, clean_query
+
+
+def _asks_a_choice(result: TriageResult) -> bool:
+    """Le message demande une langue ou un format de réponse (ADR-031)."""
+    return bool(result.language_requested or result.voice_requested or result.text_requested)
 
 
 def _decide(
@@ -62,6 +68,9 @@ def _decide(
     if result.intent == "greeting":
         return Route.GREETING, flags
     if result.intent in SOCIAL_INTENTS:
+        return Route.SOCIAL, flags
+    if not result.in_scope and _asks_a_choice(result):
+        # « Réponds-moi en wolof » seul : on confirme au lieu de recadrer (ADR-031)
         return Route.SOCIAL, flags
     if not result.in_scope or result.intent == "out_of_scope":
         return Route.OUT_OF_SCOPE, flags
@@ -144,13 +153,26 @@ async def triage(state: AgentState, deps: AgentDeps) -> AgentState:
             "timings": timings,
         }
 
-    chosen = state.get("chosen_language")
+    # Demandes explicites de langue ou de format, retenues pour la suite (ADR-031)
+    choices = await remember_choices(
+        state,
+        deps,
+        language=result.language_requested if result else None,
+        voice_requested=bool(result and result.voice_requested),
+        text_requested=bool(result and result.text_requested),
+        by="haiku",
+    )
+    chosen = choices.language
+    requested = result.language_requested if result else None
     # Note vocale (ADR-025) : la langue de réponse vient de la transcription ou
     # du choix de l'utilisateur
     if state.get("input_mode") == "voice":
         language = state.get("language")
         detected = state.get("voice_language") or detected
         reply_language = state.get("reply_language")
+        if requested is not None:
+            language = "en" if requested == "en" else "fr"
+            reply_language = requested
     elif wolof:
         language = "en" if chosen == "en" else "fr"  # rédaction des messages standards
         reply_language = chosen or "wo"
@@ -161,7 +183,10 @@ async def triage(state: AgentState, deps: AgentDeps) -> AgentState:
     update: AgentState = {"brain": "gemini"} if wolof else {}
     return {
         **update,
-        "voice_requested": bool(result and result.voice_requested),
+        "voice_requested": bool(result and result.voice_requested and not result.text_requested),
+        "text_requested": bool(result and result.text_requested),
+        "voice_preferred": choices.voice_preferred,
+        "chosen_language": chosen,
         "reply_language": reply_language,
         "question": question or None,
         "detected_language": detected,

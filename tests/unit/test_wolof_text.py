@@ -321,3 +321,91 @@ def test_every_answer_prompt_uses_the_public_style() -> None:
         assert "pas à un professionnel de santé" in flat
         assert "Ne cite ni l'OMS" in flat
         assert "60 mots au plus" in flat
+
+
+# ------------------------------------------------------------------ Choix retenus (ADR-031)
+
+
+def next_state(fakes: Fakes, text: str) -> dict[str, Any]:
+    """Message suivant, avec les choix relus dans le profil comme le fait le worker."""
+    profile = fakes.store.profiles[USER]
+    return text_state(
+        text,
+        wamid="wamid.W2",
+        chosen_language=profile.get("chosen_language"),
+        voice_preferred=bool(profile.get("voice_replies")),
+    )
+
+
+async def test_written_language_request_is_kept_for_next_messages(fakes: Fakes) -> None:
+    fakes.store.profiles[USER] = {"language": "fr"}
+    fakes.llm.triage_value = triage_result(language_requested="wo")
+
+    first = await fakes.agent.ainvoke(
+        text_state("Réponds-moi en wolof stp. Le diabète touche les enfants ?")
+    )
+
+    assert fakes.store.profiles[USER]["chosen_language"] == "wo"
+    assert first["reply_language"] == "wo"
+    assert len(fakes.translator.to_wolof_calls) == 1
+
+    fakes.llm.triage_value = triage_result()
+    second = await fakes.agent.ainvoke(next_state(fakes, "Et la tension ?"))
+
+    assert second["reply_language"] == "wo"
+    assert len(fakes.translator.to_wolof_calls) == 2
+
+
+async def test_english_request_switches_and_sticks(fakes: Fakes) -> None:
+    fakes.store.profiles[USER] = {"language": "fr", "chosen_language": "wo"}
+    fakes.llm.triage_value = triage_result(language_requested="en")
+
+    result = await fakes.agent.ainvoke(text_state("Answer in English please"))
+
+    assert fakes.store.profiles[USER]["chosen_language"] == "en"
+    assert result["reply_language"] == "en" and result["language"] == "en"
+
+
+async def test_voice_request_is_kept_until_written_replies_are_asked(fakes: Fakes) -> None:
+    fakes.store.profiles[USER] = {"language": "fr"}
+    fakes.llm.triage_value = triage_result(voice_requested=True)
+    await fakes.agent.ainvoke(text_state("Réponds-moi en vocal : signes du diabète ?"))
+    assert fakes.store.profiles[USER]["voice_replies"] is True
+
+    fakes.llm.triage_value = triage_result()
+    await fakes.agent.ainvoke(next_state(fakes, "Et pour la tension ?"))
+    assert len(fakes.synthesizer.calls) == 2 and bodies(fakes) == []
+
+    fakes.llm.triage_value = triage_result(text_requested=True)
+    await fakes.agent.ainvoke(next_state(fakes, "Réponds par écrit maintenant"))
+    assert fakes.store.profiles[USER]["voice_replies"] is False
+    assert len(fakes.synthesizer.calls) == 2 and bodies(fakes) == [ANSWER]
+
+    fakes.llm.triage_value = triage_result()
+    await fakes.agent.ainvoke(next_state(fakes, "Merci, et le sel ?"))
+    assert len(fakes.synthesizer.calls) == 2 and bodies(fakes) == [ANSWER, ANSWER]
+
+
+async def test_wolof_triage_also_remembers_a_voice_request(fakes: Fakes) -> None:
+    fakes.store.profiles[USER] = {"language": "wo"}
+    haiku_says_wolof(fakes)
+    fakes.translator.triage_value = wolof_triage(voice_requested=True)
+
+    await fakes.agent.ainvoke(text_state(WOLOF_QUESTION))
+
+    assert fakes.store.profiles[USER]["voice_replies"] is True
+
+
+def test_prompts_never_refuse_a_language() -> None:
+    from app.agent.prompts import answer_system_prompt, social_system_prompt
+
+    for prompt in (answer_system_prompt("fr"), social_system_prompt("fr")):
+        assert "répondre dans une langue" in " ".join(prompt.split())
+
+
+async def test_a_bare_language_request_is_acknowledged_not_refused(fakes: Fakes) -> None:
+    fakes.llm.triage_value = triage_result(intent="other", in_scope=False, language_requested="en")
+
+    result = await fakes.agent.ainvoke(text_state("Answer in English please"))
+
+    assert result["route"] == Route.SOCIAL

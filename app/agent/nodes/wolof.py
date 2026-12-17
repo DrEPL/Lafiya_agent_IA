@@ -16,6 +16,7 @@ Ni le message, ni la traduction, ni la réponse ne sont journalisés.
 
 import time
 
+from app.agent.nodes.choices import remember_choices
 from app.agent.nodes.common import add_timing, log_step_failure
 from app.agent.nodes.triage import _decide
 from app.agent.prompts import NO_ANSWER_MARKER
@@ -28,8 +29,11 @@ from app.services.translation import TranslationUsage
 
 
 def wants_voice(state: AgentState) -> bool:
-    """Réponse en note vocale : message vocal, ou demande explicite (ADR-026)."""
-    return state.get("input_mode") == "voice" or bool(state.get("voice_requested"))
+    """Réponse en note vocale : message vocal, demande explicite (ADR-026), ou
+    demande d'un message précédent que la personne n'a pas annulée (ADR-031)."""
+    if state.get("input_mode") == "voice" or state.get("voice_requested"):
+        return True
+    return bool(state.get("voice_preferred")) and not state.get("text_requested")
 
 
 def gemini_usage(usage: TranslationUsage, started: float) -> LlmUsage:
@@ -132,6 +136,9 @@ async def wolof_triage(state: AgentState, deps: AgentDeps) -> AgentState:
         medication_request=result.medication_request,
         distress=result.distress,
         manipulation=result.manipulation,
+        voice_requested=result.voice_requested,
+        text_requested=result.text_requested,
+        language_requested=result.langue_demandee,
     )
     route, flags = _decide(
         as_triage, bool(matches.emergency), bool(matches.distress), bool(matches.medication)
@@ -149,9 +156,15 @@ async def wolof_triage(state: AgentState, deps: AgentDeps) -> AgentState:
                 detail={"category": category, "rules": rules, "by_model": False, "on": "fr"},
             )
 
-    chosen = state.get("chosen_language")
-    if result.langue_demandee is not None:
-        chosen = await _save_language(state, deps, result.langue_demandee) or chosen
+    choices = await remember_choices(
+        state,
+        deps,
+        language=result.langue_demandee,
+        voice_requested=result.voice_requested,
+        text_requested=result.text_requested,
+        by="gemini",
+    )
+    chosen = choices.language
     history = state.get("history") or []
     question_fr = (result.question_fr or "").strip() if history else ""
     event_logger.emit(
@@ -187,25 +200,14 @@ async def wolof_triage(state: AgentState, deps: AgentDeps) -> AgentState:
         "intent": result.intent,
         "risk_level": result.risk_level,
         "in_scope": result.in_scope,
-        "voice_requested": result.voice_requested,
+        "voice_requested": result.voice_requested and not result.text_requested,
+        "text_requested": result.text_requested,
+        "voice_preferred": choices.voice_preferred,
         "flags": flags,
         "route": route,
         "llm_usage": usage,
         "timings": timings,
     }
-
-
-async def _save_language(state: AgentState, deps: AgentDeps, language: str) -> str | None:
-    """Enregistre la langue que la personne a demandée explicitement."""
-    try:
-        fields = await deps.store.save_user_profile(state["user_hash"], None, language)
-    except Exception as exc:
-        log_step_failure(state["wamid"], "save_user_profile", exc)
-        return None
-    event_logger.emit(
-        "user_profile_saved", message_id=state["wamid"], detail={"fields": fields, "by": "gemini"}
-    )
-    return language
 
 
 async def wolof_answer(state: AgentState, deps: AgentDeps) -> AgentState:

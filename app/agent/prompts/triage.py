@@ -60,7 +60,10 @@ une dose, ou s'il faut commencer, arrêter ou modifier un traitement.
 spam.
 - voice_requested : true si la personne demande explicitement une réponse en \
 note vocale ou en audio (« réponds-moi en vocal », « envoie une note vocale »), \
-false sinon.
+false sinon. Ce choix est retenu pour les messages suivants.
+- text_requested : true si la personne demande explicitement des réponses \
+écrites et plus de notes vocales (« réponds par écrit », « arrête les \
+vocaux »), false sinon.
 """
 
 TRIAGE_SYSTEM_PROMPT = (
@@ -76,6 +79,10 @@ Renvoie uniquement la classification demandée :
 l'historique, réécris-le en une question autonome et courte, dans la langue du \
 message, sans nom ni détail personnel. null si le message se comprend seul ou \
 s'il n'y a pas d'historique.
+- language_requested : "fr", "en" ou "wo" seulement si la personne demande \
+explicitement à être répondue dans cette langue (« réponds-moi en wolof », \
+« answer in English ») ; ce choix est retenu pour les messages suivants. \
+Parler une langue n'est pas une demande ; null sinon.
 """
 )
 

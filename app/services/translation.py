@@ -65,6 +65,7 @@ class WolofTriage(BaseModel):
     distress: bool
     manipulation: bool
     voice_requested: bool = False
+    text_requested: bool = False
     question_fr: str | None = Field(default=None, max_length=MAX_QUERY_CHARS)
     requete_recherche: str | None = Field(default=None, max_length=MAX_QUERY_CHARS)
     langue_demandee: Literal["fr", "en", "wo"] | None = None

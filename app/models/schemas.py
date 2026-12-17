@@ -116,6 +116,9 @@ class UserProfile(Document):
     # détection ; le genre sert seulement à accorder les réponses
     chosen_language: str | None = None
     gender: str | None = None
+    # Réponses en note vocale demandées (True) ou réponses écrites demandées
+    # (False) ; None tant que la personne n'a rien demandé (ADR-031)
+    voice_replies: bool | None = None
     consent_at: datetime | None = None
     opted_out: bool = False
     created_at: datetime = Field(default_factory=utcnow)
