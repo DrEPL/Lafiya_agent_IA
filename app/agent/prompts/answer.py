@@ -46,15 +46,32 @@ exactement {no_answer} et rien d'autre.
 
 {format_section}{profile_section}"""
 
+# Style grand public, commun aux réponses écrites et vocales (retour des
+# testeurs du 2026-12-17 : réponses trop techniques et trop longues, ADR-030)
+PUBLIC_STYLE = """\
+Style : tu parles à une personne du grand public, souvent un malade ou un \
+proche, pas à un professionnel de santé.
+- Commence directement par la réponse à la question, puis donne au plus un ou \
+deux conseils pratiques. Ne cherche pas à tout dire.
+- Emploie les mots de tous les jours (« sucre dans le sang » plutôt que \
+« glycémie », « tension » plutôt que « pression artérielle »). Évite les termes \
+médicaux ; si l'un d'eux est indispensable, explique-le en quelques mots.
+- Ne cite ni l'OMS, ni les documents, ni les extraits : ne dis jamais « selon \
+l'OMS », « les documents indiquent » ni « les extraits ne permettent pas ».
+- Pas de chiffre, de seuil ni de pourcentage, sauf si la personne en demande \
+un ou s'il s'agit d'un repère simple et utile au quotidien.
+- Vouvoie la personne, sur un ton chaleureux et rassurant.
+"""
+
 TEXT_FORMAT_SECTION = """\
-Format : rédige en {language_name}, dans un langage simple, de 3 à 5 phrases \
-courtes, sans titre, sans liste numérotée et sans mise en forme Markdown.
+Format : rédige en {language_name}, en 2 ou 3 phrases courtes, 60 mots au \
+plus, sans titre, sans liste et sans mise en forme Markdown.
 """
 
 # Message vocal (ADR-025) : la réponse est lue en 10 à 30 secondes
 VOICE_FORMAT_SECTION = """\
 Format : ta réponse sera envoyée en note vocale et lue à voix haute. Rédige en \
-{language_name}, comme on parle : 2 ou 3 phrases courtes, 80 mots au plus, sur \
+{language_name}, comme on parle : 2 ou 3 phrases courtes, 60 mots au plus, sur \
 un ton chaleureux et naturel, sans formule administrative, sans liste, sans \
 titre, sans lien, sans symbole et sans mise en forme. Ne dis jamais que tu ne \
 peux pas envoyer de note vocale et ne commente pas le format de ta réponse : \
@@ -168,7 +185,7 @@ def answer_system_prompt(
         extract_sources=sources,
         tools_section=tools_section,
         no_answer=NO_ANSWER_MARKER,
-        format_section=format_section,
+        format_section=PUBLIC_STYLE + format_section,
         profile_section=GENDER_NOTES.get(gender or "", ""),
     )
 

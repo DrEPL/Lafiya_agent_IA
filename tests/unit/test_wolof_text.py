@@ -304,3 +304,20 @@ def test_prompts_never_claim_voice_notes_are_impossible() -> None:
     assert "ne dis jamais que tu ne peux pas envoyer de note vocale" in " ".join(
         social_system_prompt("fr").split()
     )
+
+
+def test_every_answer_prompt_uses_the_public_style() -> None:
+    """Écrit, vocal ou wolof : même style grand public, court (ADR-030)."""
+    from app.agent.prompts import VoicePrompt, answer_system_prompt, wolof_answer_system_prompt
+
+    for prompt in (
+        answer_system_prompt("fr"),
+        answer_system_prompt("en", "search_corpus"),
+        answer_system_prompt("fr", None, VoicePrompt(spoken_language="wo")),
+        wolof_answer_system_prompt(False),
+        wolof_answer_system_prompt(True),
+    ):
+        flat = " ".join(prompt.split())
+        assert "pas à un professionnel de santé" in flat
+        assert "Ne cite ni l'OMS" in flat
+        assert "60 mots au plus" in flat

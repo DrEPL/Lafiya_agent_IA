@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 
 from app.agent.safety import normalize
 
-# Cible du §2.1 : 3 à 5 phrases, bien en dessous des 4 096 caractères de WhatsApp
+# Réponses de 2 ou 3 phrases (ADR-030), bien en dessous des 4 096 caractères de WhatsApp
 MAX_ANSWER_CHARS = 1200
 
 _CONDITIONS = r"(diabete|hypertension|hta|prediabete|tension|insuffisance|diabetes)"

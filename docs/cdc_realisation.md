@@ -13,6 +13,7 @@ Ce document décrit ce qui est réellement construit, pour le comparer au cahier
 |---|---|---|
 | Information et orientation sur le diabète et l'hypertension, réponses fondées sur un corpus OMS validé (RAG strict) | Réalisé | ADR-006, ADR-020 |
 | Messages écrits en français et en anglais | Réalisé | ADR-020 |
+| Réponses courtes pour le grand public (2 ou 3 phrases, 60 mots au plus, mots de tous les jours) | Réalisé, mesuré sur six questions | ADR-030 |
 | Messages écrits en wolof | Réalisé, traités par Gemini, réponses non validées | ADR-026 |
 | Notes vocales en français, en anglais et en wolof, réponses en note vocale | Réalisé | ADR-025, ADR-026 |
 | Réponse en note vocale à un message écrit, sur demande explicite | Réalisé | ADR-026 |
@@ -145,6 +146,7 @@ Ce document décrit ce qui est réellement construit, pour le comparer au cahier
 | §6.3 | Seuil de pertinence 0,72 | 0,50 provisoire | 020 |
 | §4.1 | Embeddings OpenAI | Voyage AI | 016 |
 | — | Messages écrits seulement | Notes vocales (ElevenLabs) | 025 |
+| §2.1 | Réponses de 3 à 5 phrases | 2 ou 3 phrases, 60 mots au plus, style grand public | 030 |
 | §8.1, §10.4, Q14, Q15 | Traces LangFuse avec contenu masqué ou service auto-hébergé | LangFuse Cloud UE, contenu en clair, numéro masqué | 029 |
 | — | Un seul modèle (Haiku) | Haiku pour le français et l'anglais, Gemini pour les réponses en wolof | 026 |
 

@@ -5,6 +5,32 @@ Règle : si la réponse à "pourquoi ce choix ?" n'est pas ici, c'est une dette 
 
 ---
 
+## 2026-12-17 — ADR-030 : Réponses courtes, pour le grand public
+
+**Contexte** : retour des testeurs, rapporté par le responsable du projet le 2026-12-17 : les réponses sont trop techniques, trop académiques, et s'adressent à des professionnels de santé plutôt qu'au public. Sur six questions courantes, les réponses écrites faisaient de 70 à 104 mots, citaient « les documents de l'OMS » ou « les extraits », et employaient des termes comme « glycémie », « neuropathie » ou « cardiopathie coronarienne ».
+
+**Décision** (responsable du projet, 2026-12-17) :
+- Une consigne de style unique, `PUBLIC_STYLE` (`app/agent/prompts/answer.py`), s'ajoute à toutes les réponses documentaires : écrites, vocales et wolof (Gemini reprend le même prompt). Elle demande de :
+  - parler à une personne du grand public, souvent un malade ou un proche ;
+  - commencer directement par la réponse, puis un ou deux conseils pratiques au plus ;
+  - employer les mots de tous les jours et expliquer en quelques mots un terme médical indispensable ;
+  - ne citer ni l'OMS, ni les documents, ni les extraits ;
+  - éviter chiffres, seuils et pourcentages, sauf demande ou repère simple du quotidien ;
+  - vouvoyer, sur un ton chaleureux et rassurant.
+- Longueur : 2 ou 3 phrases courtes et 60 mots au plus, à l'écrit comme en note vocale (au lieu de 3 à 5 phrases à l'écrit et 80 mots en vocal).
+- Les règles absolues (sources, diagnostic, prescription, numéros) ne changent pas.
+
+**Conséquences** :
+- Écart au CDC §2.1, qui fixait 3 à 5 phrases.
+- Sur les mêmes six questions, les réponses font de 48 à 61 mots, sans mention de l'OMS ni des extraits. Le garde-fou n'a rien bloqué. Il reste quelques termes comme « insuline » ou « pancréas », expliqués dans la phrase.
+- Le jeu d'évaluation (§13) n'a pas été relancé : la mesure ne porte que sur ces six questions.
+- Les réponses conversationnelles (`social.py`) et les messages standards ne changent pas.
+- Un test vérifie que les cinq variantes du prompt (écrit, avec outil, vocal traduit, wolof écrit et vocal) portent la consigne.
+
+**Décideurs** : DrEPL.
+
+---
+
 ## 2026-12-14 — ADR-029 : Traces LangFuse des exécutions du graphe
 
 **Contexte** : le CDC retient LangFuse pour les traces d'appels LLM (§4.1, §9.9), mais laissait ouvertes la région et le mode d'hébergement (Q14, Q15) ainsi que le sort du contenu des messages (§10). L'intégration avait été reportée (ADR-022) faute de décision et d'accord sur la dépendance.
