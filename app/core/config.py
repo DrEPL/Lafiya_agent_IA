@@ -82,9 +82,10 @@ class Settings(BaseSettings):
     # Seul eleven_v4 prononce le wolof (liste des modèles vérifiée le 2026-12-03)
     ELEVENLABS_TTS_MODEL: str = "eleven_v4"
     # Uniquement des voix africaines (décision du responsable du projet du
-    # 2026-12-07), toutes de la bibliothèque (offre payante). Voix par défaut :
-    # Bakumba (masculine, accent africain), pour un homme ou un genre inconnu
-    ELEVENLABS_VOICE_ID: str = "cEjGxRhK5rId1bacJPJr"
+    # 2026-12-07). Voix par défaut, pour un homme ou un genre inconnu :
+    # « Narratrice ouest-africaine » (féminine), voix générée dans le compte,
+    # choisie le 2026-12-17
+    ELEVENLABS_VOICE_ID: str = "2yWUzYNh9gRgRv1BPDPB"
     # Voix choisies le 2026-12-03 : Ropako (féminine, accent africain) pour une
     # femme, Bakumba pour le wolof, femmes et hommes. Une voix refusée par
     # l'offre du compte est remplacée par la voix par défaut. Vide : voix par
