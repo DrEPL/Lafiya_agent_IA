@@ -96,7 +96,7 @@ Ce document décrit ce qui est réellement construit, pour le comparer au cahier
 - **Fournisseurs (sous-traitants à recenser)** : Meta, Anthropic, Google (Gemini, offre payante nécessaire), ElevenLabs (conserve audio et transcriptions ; rétention nulle réservée à l'offre entreprise), Voyage AI, MongoDB Atlas, Qdrant Cloud, LangFuse (ADR-029).
 - **Écarts au CDC** :
   - §8.2 : conservation de l'historique sans limite au lieu d'une rétention courte ;
-  - §2.1 et §10.4 : STOP archive l'historique au lieu de le supprimer. Le droit à l'effacement est à examiner (ADR-024) ;
+  - §2.1 et §10.4 : STOP archive l'historique au lieu de le supprimer. Rien n'est effacé, décision du porteur du projet du 2026-12-17 (ADR-024) ;
   - §8.1 et §10.4 : le texte des échanges part en clair chez LangFuse (ADR-029).
 
 ## 6. Corpus
@@ -172,6 +172,6 @@ Ce document décrit ce qui est réellement construit, pour le comparer au cahier
   - ElevenLabs : offre Starter active depuis le 2026-12-04 (voix Ropako et Bakumba utilisables) ; vérifier que son usage commercial couvre la mise en service ;
   - Gemini, pour que les contenus ne soient pas réutilisés.
 - LangFuse (ADR-029) : tracer Gemini et le script d'évaluation, ajouter les clés au worker une fois son hébergement décidé.
-- Cadre légal : recensement des sous-traitants (dont LangFuse et la durée de conservation de ses traces), droit à l'effacement de l'historique, consentement aux notes vocales.
+- Cadre légal : recensement des sous-traitants (dont LangFuse et la durée de conservation de ses traces), consentement aux notes vocales.
 - Mesures à faire : latence des notes vocales (de 20 à 65 s observées le 2026-12-03), qualité de la reconnaissance du wolof par Scribe, recalibrage du seuil RAG.
 - Mise en service : hébergement, tunnel permanent, surveillance.
