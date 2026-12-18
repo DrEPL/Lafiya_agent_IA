@@ -5,6 +5,27 @@ Règle : si la réponse à "pourquoi ce choix ?" n'est pas ici, c'est une dette 
 
 ---
 
+## 2026-12-18 — ADR-032 : Messages aérés en paragraphes, nouveau message d'accueil
+
+**Contexte** : retour des testeurs, rapporté par le responsable du projet le 2026-12-18 : les messages sont trop condensés et doivent être séparés en paragraphes. Le responsable a fourni le nouveau message d'accueil en exemple.
+
+**Décision** (responsable du projet, 2026-12-18) :
+- **Accueil** : le texte français fourni par le responsable remplace l'ancien, mot pour mot : paragraphes courts et deux listes à tirets (informations importantes, commandes STOP et AIDE). La version anglaise en est une traduction non relue.
+- **Autres messages standards** : AIDE devient une liste des sujets. Médicament, détresse, aucune source et confirmation de STOP sont coupés en paragraphes, sans changement de texte. Les coordonnées d'urgence sont précédées d'une ligne vide.
+- **Réponses écrites générées** : 2 ou 3 courts paragraphes d'une ou deux phrases, séparés par une ligne vide : la réponse, le conseil pratique, puis le renvoi vers un professionnel si besoin. Une courte liste à tirets est permise pour énumérer des signes ou des aliments. La limite reste de 60 mots, sans titre ni gras.
+- **Traduction en wolof** (Gemini) : garde les paragraphes, les lignes vides et les listes.
+- Les notes vocales ne changent pas : elles sont lues, la mise en page n'y sert pas.
+
+**Conséquences** :
+- L'accueil ne précise plus que STOP supprime le profil et archive les échanges ; AIDE et la confirmation de STOP le disent encore.
+- Les messages standards restent des brouillons à valider par le référent médical (§2.7).
+- Vérifié sur six questions réelles : les réponses sont en 2 ou 3 paragraphes, de 53 à 86 mots. Une réponse dépasse donc la limite de 60 mots.
+- Constaté pendant ce test : Haiku 5.5 réfléchit par défaut et ses tokens de réflexion comptent dans `LLM_MAX_TOKENS` (2 000). Une réponse a été coupée à cette limite, et d'autres en ont consommé de 700 à 1 555 pour environ 60 mots. Ce problème est distinct du format et n'est pas traité ici.
+
+**Décideurs** : DrEPL.
+
+---
+
 ## 2026-12-17 — ADR-031 : Choix de langue et de vocal retenus d'un message à l'autre
 
 **Contexte** : retour du responsable du projet le 2026-12-17. À l'écrit, « Réponds-moi en wolof stp » recevait une réponse en français, qui disait même « Je ne peux malheureusement pas répondre en wolof ». Une demande de réponse vocale ne valait que pour le message qui la contenait. Seul l'outil `save_user_profile`, proposé pour les notes vocales, et le tri de Gemini pour les messages en wolof enregistraient une langue. Le tri de Haiku ne reconnaissait aucune demande de langue, et aucune préférence de vocal n'était conservée.

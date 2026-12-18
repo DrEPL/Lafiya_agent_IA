@@ -66,9 +66,14 @@ automatiquement : si la question en demande un, n'en parle pas et réponds au \
 reste. Ne dis jamais que tu ne peux pas répondre dans une langue.
 """
 
+# Réponse écrite aérée (retour des testeurs du 2026-12-18, ADR-032)
 TEXT_FORMAT_SECTION = """\
-Format : rédige en {language_name}, en 2 ou 3 phrases courtes, 60 mots au \
-plus, sans titre, sans liste et sans mise en forme Markdown.
+Format : rédige en {language_name}, 60 mots au plus, en 2 ou 3 courts \
+paragraphes d'une ou deux phrases, séparés par une ligne vide : d'abord la \
+réponse, puis le conseil pratique, puis, si besoin, le renvoi vers un \
+professionnel de santé. Pour énumérer plusieurs éléments (signes, aliments), \
+tu peux faire une courte liste, un élément par ligne, précédé de « - ». Pas de \
+titre, pas de gras ni d'autre mise en forme Markdown.
 """
 
 # Message vocal (ADR-025) : la réponse est lue en 10 à 30 secondes

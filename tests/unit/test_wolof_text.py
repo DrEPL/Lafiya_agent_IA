@@ -409,3 +409,16 @@ async def test_a_bare_language_request_is_acknowledged_not_refused(fakes: Fakes)
     result = await fakes.agent.ainvoke(text_state("Answer in English please"))
 
     assert result["route"] == Route.SOCIAL
+
+
+def test_written_answers_and_long_messages_are_split_in_paragraphs() -> None:
+    """Réponses et messages standards aérés (ADR-032)."""
+    from app.agent.prompts import TO_WOLOF_PROMPT, answer_system_prompt
+
+    flat = " ".join(answer_system_prompt("fr").split())
+    assert "courts paragraphes" in flat and "ligne vide" in flat
+    assert "mêmes paragraphes" in " ".join(TO_WOLOF_PROMPT.split())
+    for kind in (StandardMessage.WELCOME, StandardMessage.HELP, StandardMessage.DISTRESS):
+        for language in ("fr", "en"):
+            assert "\n\n" in MESSAGES[kind][language]
+    assert MESSAGES[StandardMessage.WELCOME]["fr"].startswith("Bonjour et bienvenue sur Lafiya !")

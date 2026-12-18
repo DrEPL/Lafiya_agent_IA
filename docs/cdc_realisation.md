@@ -13,7 +13,8 @@ Ce document décrit ce qui est réellement construit, pour le comparer au cahier
 |---|---|---|
 | Information et orientation sur le diabète et l'hypertension, réponses fondées sur un corpus OMS validé (RAG strict) | Réalisé | ADR-006, ADR-020 |
 | Messages écrits en français et en anglais | Réalisé | ADR-020 |
-| Réponses courtes pour le grand public (2 ou 3 phrases, 60 mots au plus, mots de tous les jours) | Réalisé, mesuré sur six questions | ADR-030 |
+| Réponses courtes pour le grand public (2 ou 3 phrases, 60 mots au plus, mots de tous les jours), aérées en paragraphes | Réalisé, mesuré sur six questions | ADR-030, ADR-032 |
+| Nouveau message d'accueil, messages standards aérés | Réalisé ; textes encore à valider par le référent médical | ADR-032 |
 | Messages écrits en wolof | Réalisé, traités par Gemini, réponses non validées | ADR-026 |
 | Notes vocales en français, en anglais et en wolof, réponses en note vocale | Réalisé | ADR-025, ADR-026 |
 | Réponse en note vocale à un message écrit, sur demande explicite | Réalisé ; la demande vaut pour les messages suivants, jusqu'à une demande d'écrit | ADR-026, ADR-031 |

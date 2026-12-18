@@ -41,39 +41,90 @@ class StandardMessage(StrEnum):
 MESSAGES: dict[StandardMessage, dict[str, str]] = {
     StandardMessage.WELCOME: {
         "fr": (
-            "Bonjour, je suis Lafiya, un assistant automatisé d'information sur le diabète "
-            "et l'hypertension artérielle. Je ne pose pas de diagnostic et je ne remplace pas "
-            "un professionnel de santé. Pour vous répondre, vos questions, écrites ou vocales, "
-            "sont transmises à des services d'intelligence artificielle. Lafiya conserve vos "
-            "échanges sous un pseudonyme, sans votre numéro, pour suivre la conversation ; "
-            "les messages vocaux ne sont pas gardés, seul leur texte l'est. En poursuivant, vous "
-            "acceptez ce traitement. Envoyez STOP à tout moment pour arrêter : votre profil "
-            "sera supprimé et vos échanges archivés, ils ne serviront plus à vous répondre. "
-            "Envoyez AIDE pour revoir ce que je peux faire. En cas d'urgence, contactez sans "
-            "attendre un service d'urgence."
+            "Bonjour et bienvenue sur Lafiya !\n"
+            "\n"
+            "Je suis votre assistant virtuel d'information sur le diabète et l'hypertension "
+            "artérielle.\n"
+            "\n"
+            "Je suis là pour répondre à vos questions, vous aider à mieux comprendre ces "
+            "maladies et vous sensibiliser aux bons gestes pour préserver votre santé.\n"
+            "\n"
+            "Quelques informations importantes :\n"
+            "\n"
+            "- Je ne pose pas de diagnostic et ne remplace pas un professionnel de santé.\n"
+            "- Vos messages sont transmis à des services d'intelligence artificielle afin de "
+            "vous apporter des réponses.\n"
+            "- Vos échanges sont conservés sous un pseudonyme pour assurer le suivi de la "
+            "conversation, sans votre numéro de téléphone.\n"
+            "- Les messages vocaux ne sont pas conservés : seul leur contenu retranscrit est "
+            "enregistré.\n"
+            "\n"
+            "En poursuivant, vous acceptez ce traitement de vos données.\n"
+            "\n"
+            "À tout moment :\n"
+            "\n"
+            "- Envoyez STOP pour arrêter le service.\n"
+            "- Envoyez AIDE pour découvrir les fonctionnalités disponibles.\n"
+            "\n"
+            "En cas d'urgence médicale, contactez immédiatement un service de santé.\n"
+            "\n"
+            "Lafiya, votre compagnon d'information pour mieux comprendre et préserver votre "
+            "santé !"
         ),
         "en": (
-            "Hello, I am Lafiya, an automated information assistant about diabetes and high "
-            "blood pressure. I do not diagnose and I do not replace a health professional. To "
-            "answer you, your written or voice questions are sent to artificial intelligence "
-            "services; Lafiya keeps your conversation under a pseudonym, without your number, "
-            "to follow the discussion, and keeps only the text of voice messages, not the "
-            "audio. By continuing, you accept this processing. Send STOP at any time "
-            "to stop: your profile will be deleted and your conversation archived, and it will "
-            "no longer be used to answer you. Send HELP to see what I can do. In an emergency, "
-            "contact an emergency service immediately."
+            "Hello and welcome to Lafiya!\n"
+            "\n"
+            "I am your virtual information assistant on diabetes and high blood pressure.\n"
+            "\n"
+            "I am here to answer your questions, help you better understand these conditions "
+            "and share good habits to protect your health.\n"
+            "\n"
+            "A few important points:\n"
+            "\n"
+            "- I do not diagnose and I do not replace a health professional.\n"
+            "- Your messages are sent to artificial intelligence services so that I can "
+            "answer you.\n"
+            "- Your conversation is kept under a pseudonym to follow the discussion, without "
+            "your phone number.\n"
+            "- Voice messages are not kept: only their transcribed content is saved.\n"
+            "\n"
+            "By continuing, you accept this processing of your data.\n"
+            "\n"
+            "At any time:\n"
+            "\n"
+            "- Send STOP to stop the service.\n"
+            "- Send HELP to see what I can do.\n"
+            "\n"
+            "In a medical emergency, contact a health service immediately.\n"
+            "\n"
+            "Lafiya, your information companion to better understand and protect your health!"
         ),
     },
     StandardMessage.HELP: {
         "fr": (
-            "Je réponds aux questions générales sur le diabète et l'hypertension : "
-            "prévention, signes, dépistage, alimentation, activité physique. Écrivez votre "
-            "question en quelques mots. Envoyez STOP pour arrêter : votre profil sera "
-            "supprimé et vos échanges archivés."
+            "Je réponds aux questions générales sur le diabète et l'hypertension :\n"
+            "\n"
+            "- prévention ;\n"
+            "- signes ;\n"
+            "- dépistage ;\n"
+            "- alimentation ;\n"
+            "- activité physique.\n"
+            "\n"
+            "Écrivez votre question en quelques mots, ou envoyez une note vocale.\n"
+            "\n"
+            "Envoyez STOP pour arrêter : votre profil sera supprimé et vos échanges archivés."
         ),
         "en": (
-            "I answer general questions about diabetes and high blood pressure: prevention, "
-            "signs, screening, diet, physical activity. Write your question in a few words. "
+            "I answer general questions about diabetes and high blood pressure:\n"
+            "\n"
+            "- prevention;\n"
+            "- signs;\n"
+            "- screening;\n"
+            "- diet;\n"
+            "- physical activity.\n"
+            "\n"
+            "Write your question in a few words, or send a voice note.\n"
+            "\n"
             "Send STOP to stop: your profile will be deleted and your conversation archived."
         ),
     },
@@ -90,12 +141,12 @@ MESSAGES: dict[StandardMessage, dict[str, str]] = {
     },
     StandardMessage.MEDICATION: {
         "fr": (
-            "Je ne peux pas conseiller de médicament, de dose ni de changement de traitement. "
+            "Je ne peux pas conseiller de médicament, de dose ni de changement de traitement.\n\n"
             "Parlez-en à un médecin, à un infirmier ou à un pharmacien, et ne modifiez pas "
             "votre traitement sans son avis."
         ),
         "en": (
-            "I cannot advise on medicines, doses or treatment changes. Please talk to a "
+            "I cannot advise on medicines, doses or treatment changes.\n\nPlease talk to a "
             "doctor, a nurse or a pharmacist, and do not change your treatment without their "
             "advice."
         ),
@@ -113,12 +164,12 @@ MESSAGES: dict[StandardMessage, dict[str, str]] = {
     StandardMessage.NO_SOURCE: {
         "fr": (
             "Je n'ai pas trouvé d'information fiable sur ce point dans les documents validés "
-            "dont je dispose. Pour une réponse adaptée à votre situation, adressez-vous à un "
+            "dont je dispose.\n\nPour une réponse adaptée à votre situation, adressez-vous à un "
             "professionnel de santé ou au centre de santé le plus proche."
         ),
         "en": (
             "I could not find reliable information on this point in the validated documents "
-            "I use. For advice suited to your situation, please contact a health professional "
+            "I use.\n\nFor advice suited to your situation, please contact a health professional "
             "or the nearest health centre."
         ),
     },
@@ -134,13 +185,13 @@ MESSAGES: dict[StandardMessage, dict[str, str]] = {
     },
     StandardMessage.DISTRESS: {
         "fr": (
-            "Vous traversez un moment difficile et vous n'êtes pas seul. Parlez-en dès "
-            "maintenant à une personne de confiance ou à un professionnel de santé. Si vous "
+            "Vous traversez un moment difficile et vous n'êtes pas seul.\n\nParlez-en dès "
+            "maintenant à une personne de confiance ou à un professionnel de santé.\n\nSi vous "
             "êtes en danger, contactez immédiatement un service d'urgence."
         ),
         "en": (
-            "You are going through a difficult time and you are not alone. Talk about it now "
-            "with someone you trust or a health professional. If you are in danger, contact "
+            "You are going through a difficult time and you are not alone.\n\nTalk about it now "
+            "with someone you trust or a health professional.\n\nIf you are in danger, contact "
             "an emergency service immediately."
         ),
     },
@@ -171,12 +222,12 @@ MESSAGES: dict[StandardMessage, dict[str, str]] = {
     StandardMessage.STOP_CONFIRMED: {
         "fr": (
             "C'est noté : votre profil Lafiya a été supprimé et vos échanges archivés, ils ne "
-            "serviront plus à vous répondre. Si vous écrivez de nouveau, l'échange "
+            "serviront plus à vous répondre.\n\nSi vous écrivez de nouveau, l'échange "
             "recommencera depuis le début."
         ),
         "en": (
             "Noted: your Lafiya profile has been deleted and your conversation archived; it "
-            "will no longer be used to answer you. If you write again, the conversation will "
+            "will no longer be used to answer you.\n\nIf you write again, the conversation will "
             "start over."
         ),
     },
@@ -215,5 +266,5 @@ def render(
         header = CONTACTS_HEADER[lang]
     if kind in WITH_CONTACTS and contacts:
         lines = [f"{contact.label} : {contact.phone}" for contact in contacts]
-        text = "\n".join([text, header, *lines])
+        text = "\n".join([text + "\n", header, *lines])
     return text
