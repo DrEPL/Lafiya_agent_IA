@@ -171,6 +171,7 @@ class LlmService:
             timeout=settings.LLM_TIMEOUT_SECONDS,
             max_retries=LLM_MAX_RETRIES,
             stop=None,
+            output_config={"effort": settings.LLM_EFFORT},
         )
 
     async def triage(

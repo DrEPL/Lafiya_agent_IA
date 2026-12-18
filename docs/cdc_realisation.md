@@ -130,6 +130,7 @@ Ce document décrit ce qui est réellement construit, pour le comparer au cahier
 - **Variables** : dans `.env`, sur le modèle de `.env.example`, qui liste toutes les variables lues par l'application (`app/core/config.py`), avec des valeurs d'exemple pour les secrets.
 - **Front de validation** : `frontend/.env.example` liste `REVIEW_API_URL`, l'adresse de l'API de validation, lue au build (ADR-027).
 - **Clés externes** : Anthropic, Voyage, Qdrant, MongoDB, Meta, ElevenLabs, Gemini et LangFuse.
+- **Haiku** : `LLM_MAX_TOKENS` à 8 000, car la réflexion du modèle compte dans cette limite, et `LLM_EFFORT` à « medium » (ADR-033).
 - **Comportement sans clé** :
   - sans clé ElevenLabs, une note vocale reçoit « format non pris en charge » ;
   - sans clé Gemini, le wolof est répondu en français, et une note vocale en wolof reçoit « message vocal non compris » ;

@@ -5,6 +5,28 @@ Règle : si la réponse à "pourquoi ce choix ?" n'est pas ici, c'est une dette 
 
 ---
 
+## 2026-12-18 — ADR-033 : Limite de sortie de Haiku relevée, effort fixé à « medium »
+
+**Contexte** : pendant l'essai de l'ADR-032, une réponse documentaire a été coupée par `LLM_MAX_TOKENS` (2 000). L'utilisateur reçoit alors le repli « Je rencontre une difficulté technique ». Haiku 5.5 réfléchit par défaut (réflexion adaptative, effort « medium »), et ces tokens comptent dans la limite de sortie : de 500 à 2 200 tokens pour une réponse d'environ 60 mots. L'ADR-020 avait déjà relevé la limite de 600 à 2 000 pour la même raison.
+
+**Essais du 2026-12-18**, deux passages sur les six questions de l'ADR-030 :
+- Effort « low » : la réflexion baisse peu (de 188 à 1 362 tokens). Les consignes sont moins bien suivies : réponses jusqu'à 91 mots, « L'OMS recommande » cité malgré la consigne, conseils absents des extraits (« bouillons en cube »). La documentation d'Anthropic indique que « low » suit moins strictement les consignes. Écarté.
+- Effort « medium », limite à 8 000 : sur 24 réponses, aucune n'est coupée ; 3 auraient dépassé les 2 000 tokens (2 093, 2 128, 2 179). Aucune mention de l'OMS ni des extraits, de 51 à 89 mots, la plupart autour de 60.
+- Réponses conversationnelles et reformulations : de 17 à 257 tokens, loin de leur limite de 1 000. Le tri force un appel d'outil, sans réflexion.
+
+**Décision** (responsable du projet, 2026-12-18, qui avait demandé de régler Haiku) :
+- `LLM_MAX_TOKENS` passe de 2 000 à 8 000. C'est un plafond : la longueur de la réponse reste tenue par le prompt (60 mots) et par le garde-fou.
+- Nouveau réglage `LLM_EFFORT` (« low », « medium » ou « high »), « medium » par défaut, envoyé dans `output_config.effort` à tous les appels de Haiku. Il fixe explicitement la valeur par défaut du modèle, pour qu'elle ne change pas sans qu'on le sache.
+
+**Conséquences** :
+- Le coût et la latence d'une réponse ne changent pas : le modèle réfléchissait déjà autant ; seules les réponses qui étaient coupées vont maintenant au bout.
+- Le `.env` local définit `LLM_MAX_TOKENS=2000`, qui l'emporte sur la valeur du code : il doit passer à 8000.
+- Le jeu d'évaluation (§13) n'a pas été relancé.
+
+**Décideurs** : DrEPL.
+
+---
+
 ## 2026-12-18 — ADR-032 : Messages aérés en paragraphes, nouveau message d'accueil
 
 **Contexte** : retour des testeurs, rapporté par le responsable du projet le 2026-12-18 : les messages sont trop condensés et doivent être séparés en paragraphes. Le responsable a fourni le nouveau message d'accueil en exemple.
@@ -20,7 +42,7 @@ Règle : si la réponse à "pourquoi ce choix ?" n'est pas ici, c'est une dette 
 - L'accueil ne précise plus que STOP supprime le profil et archive les échanges ; AIDE et la confirmation de STOP le disent encore.
 - Les messages standards restent des brouillons à valider par le référent médical (§2.7).
 - Vérifié sur six questions réelles : les réponses sont en 2 ou 3 paragraphes, de 53 à 86 mots. Une réponse dépasse donc la limite de 60 mots.
-- Constaté pendant ce test : Haiku 5.5 réfléchit par défaut et ses tokens de réflexion comptent dans `LLM_MAX_TOKENS` (2 000). Une réponse a été coupée à cette limite, et d'autres en ont consommé de 700 à 1 555 pour environ 60 mots. Ce problème est distinct du format et n'est pas traité ici.
+- Constaté pendant ce test : Haiku 5.5 réfléchit par défaut et ses tokens de réflexion comptent dans `LLM_MAX_TOKENS` (2 000). Une réponse a été coupée à cette limite, et d'autres en ont consommé de 700 à 1 555 pour environ 60 mots. Ce problème est distinct du format ; il est traité par l'ADR-033.
 
 **Décideurs** : DrEPL.
 

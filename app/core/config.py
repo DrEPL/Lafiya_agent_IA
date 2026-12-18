@@ -63,7 +63,13 @@ class Settings(BaseSettings):
     # ce paramètre (HTTP 400, « temperature is deprecated », ADR-020).
     # Le budget de sortie inclut le raisonnement du modèle, actif par défaut :
     # la longueur de la réponse est tenue par le prompt et le garde-fou.
-    LLM_MAX_TOKENS: int = 2000
+    # 8 000 : le raisonnement d'une réponse documentaire atteignait les 2 000
+    # tokens de l'ancienne limite, et la réponse était coupée (ADR-033)
+    LLM_MAX_TOKENS: int = 8000
+    # Effort de Haiku (output_config.effort, ADR-033). « medium » est la valeur
+    # par défaut du modèle ; « low » réfléchit moins mais suivait moins bien les
+    # consignes de style et de sources lors de l'essai du 2026-12-18
+    LLM_EFFORT: Literal["low", "medium", "high"] = "medium"
     LLM_TIMEOUT_SECONDS: float = 30.0
 
     # Meta WhatsApp Cloud API (§5.1, §5.2)
